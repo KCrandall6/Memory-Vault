@@ -14,20 +14,46 @@ import 'bootstrap/dist/css/bootstrap.min.css';
 import 'bootstrap-icons/font/bootstrap-icons.css';
 
 function App() {
-  const [libraryReady, setLibraryReady] = useState<boolean | null>(null);
+  type LibraryStatus = Awaited<ReturnType<typeof window.electronAPI.getLibraryStatus>>;
+  const [libraryStatus, setLibraryStatus] = useState<LibraryStatus | null>(null);
 
   useEffect(() => {
-    window.electronAPI.getLibraryStatus()
-      .then((status) => setLibraryReady(status.configured))
-      .catch(() => setLibraryReady(false));
+    let stopped = false;
+    let pending = false;
+    const refresh = async () => {
+      if (pending) return;
+      pending = true;
+      try {
+        const status = await window.electronAPI.getLibraryStatus();
+        if (!stopped) {
+          setLibraryStatus((current) => current?.configured === status.configured &&
+            current.reconnectRequired === status.reconnectRequired && current.activeLibraryPath === status.activeLibraryPath
+            ? current : status);
+        }
+      } catch {
+        if (!stopped) setLibraryStatus({ configured: false, reconnectRequired: true, activeLibraryPath: null, paths: null });
+      } finally {
+        pending = false;
+      }
+    };
+    void refresh();
+    const monitor = window.setInterval(refresh, 2000);
+    return () => {
+      stopped = true;
+      window.clearInterval(monitor);
+    };
   }, []);
 
-  if (libraryReady === null) {
+  if (libraryStatus === null) {
     return <div className="app-loading">Preparing Memory Vault…</div>;
   }
 
-  if (!libraryReady) {
-    return <FirstRunSetupPage onLibraryReady={() => setLibraryReady(true)} />;
+  if (!libraryStatus.configured) {
+    return <FirstRunSetupPage
+      reconnectRequired={libraryStatus.reconnectRequired}
+      lastKnownPath={libraryStatus.activeLibraryPath}
+      onLibraryReady={async () => setLibraryStatus(await window.electronAPI.getLibraryStatus())}
+    />;
   }
 
   return (

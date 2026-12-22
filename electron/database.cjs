@@ -2,16 +2,10 @@
 const { app } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const Database = require('better-sqlite3');
 const { pathToFileURL } = require('url');
 const storageRoot = require('./storage-root.cjs');
 
-const {
-  ensureStorageRoot,
-  ensureArchiveDirectory,
-  getDatabasePath,
-  resolveArchiveFilePath
-} = storageRoot;
+const { assertActiveLibrary, closeLibrary, resolveArchiveFilePath } = storageRoot;
 
 const SYSTEM_COLLECTION_NAMES = ['general', 'unfiled memories', 'ungrouped memories'];
 const UNGROUPED_COLLECTION_ID = 'ungrouped';
@@ -40,7 +34,6 @@ function resolveMediaAbsolutePath(filePath) {
 
 function resolveSchemaPath() {
   const candidatePaths = [
-    path.join(process.cwd(), 'resources', 'create-database.sql'),
     path.join(app.getAppPath(), 'resources', 'create-database.sql'),
     path.join(process.resourcesPath || '', 'create-database.sql')
   ];
@@ -54,58 +47,20 @@ function resolveSchemaPath() {
   return null;
 }
 
-// Initialize database connection lazily after a Memory Vault Library is selected
 let db = null;
 
-function initializeDatabase() {
-  if (db) return db;
-
+function prepareDatabase(connection) {
+  const previous = db;
+  db = connection;
   try {
-    ensureStorageRoot();
-    ensureArchiveDirectory();
-    const dbPath = getDatabasePath();
-    const dbDir = path.dirname(dbPath);
-
-    debugLog(`Database path: ${dbPath}`);
-
-    if (!fs.existsSync(dbDir)) {
-      fs.mkdirSync(dbDir, { recursive: true });
-    }
-
-    db = new Database(dbPath);
-    db.pragma('foreign_keys = ON');
-
-    const sqlPath = resolveSchemaPath();
-    if (sqlPath) {
-      const sqlScript = fs.readFileSync(sqlPath, 'utf8');
-      db.exec(sqlScript);
-      debugLog('Database schema initialized');
-    } else {
-      console.warn('Database schema file not found. Skipping initialization script.');
-    }
-
+    const schema = resolveSchemaPath();
+    if (!schema) throw new Error('The Memory Vault database schema is missing.');
+    db.exec(fs.readFileSync(schema, 'utf8'));
     initializeDefaultValues();
-
-    debugLog('Database connection established successfully');
-    return db;
-  } catch (error) {
-    console.error('Error connecting to database:', error);
-    db = null;
-    throw error;
+  } finally {
+    db = previous;
   }
 }
-
-function resetDatabaseConnection() {
-  if (db) {
-    db.close();
-    db = null;
-  }
-}
-
-function requireDb() {
-  return initializeDatabase();
-}
-
 
 function ensureMediaNotesColumn() {
   const columns = db.prepare('PRAGMA table_info(Media)').all();
@@ -150,68 +105,42 @@ function migrateMediaNotesToComments() {
   }
 }
 
-function migrateSystemCollectionsToUngrouped() {
-  const placeholders = systemCollectionPlaceholders();
-  const systemCollections = db.prepare(`
-    SELECT id, name
-    FROM Collections
-    WHERE LOWER(TRIM(name)) IN (${placeholders})
-  `).all(...SYSTEM_COLLECTION_NAMES);
-
-  if (systemCollections.length === 0) return;
-
-  const ids = systemCollections.map((collection) => collection.id);
-  const idPlaceholders = ids.map(() => '?').join(',');
-
-  db.prepare(`UPDATE Media SET collection_id = NULL WHERE collection_id IN (${idPlaceholders})`).run(...ids);
-  db.prepare(`DELETE FROM Collections WHERE id IN (${idPlaceholders})`).run(...ids);
-  debugLog(`Migrated ${systemCollections.length} legacy default collection(s) to ungrouped media`);
-}
-
 // Initialize default values in lookup tables if they're empty
 function initializeDefaultValues() {
-  try {
-    if (!db) initializeDatabase();
-    
-    ensureMediaNotesColumn();
-    ensureCommentsAuthorNameColumn();
-    migrateMediaNotesToComments();
+  ensureMediaNotesColumn();
+  ensureCommentsAuthorNameColumn();
+  migrateMediaNotesToComments();
 
-    // Check and populate MediaTypes
-    const mediaTypesCount = db.prepare('SELECT COUNT(*) as count FROM MediaTypes').get().count;
-    if (mediaTypesCount === 0) {
-      const mediaTypes = [
-        'Image',
-        'Video',
-        'Document',
-        'Audio'
-      ];
-      
-      const insertStmt = db.prepare('INSERT INTO MediaTypes (name) VALUES (?)');
-      mediaTypes.forEach(name => insertStmt.run(name));
-      debugLog('Initialized default media types');
-    }
-    
-    // Check and populate SourceTypes
-    const sourceTypesCount = db.prepare('SELECT COUNT(*) as count FROM SourceTypes').get().count;
-    if (sourceTypesCount === 0) {
-      const sourceTypes = [
-        'Digital Camera',
-        'Phone',
-        'Scanned Photo',
-        'Scanned Document',
-        'Internet',
-        'Other'
-      ];
-      
-      const insertStmt = db.prepare('INSERT INTO SourceTypes (name) VALUES (?)');
-      sourceTypes.forEach(name => insertStmt.run(name));
-      debugLog('Initialized default source types');
-    }
-    
-    migrateSystemCollectionsToUngrouped();
-  } catch (error) {
-    console.error('Error initializing default values:', error);
+  // Check and populate MediaTypes
+  const mediaTypesCount = db.prepare('SELECT COUNT(*) as count FROM MediaTypes').get().count;
+  if (mediaTypesCount === 0) {
+    const mediaTypes = [
+      'Image',
+      'Video',
+      'Document',
+      'Audio'
+    ];
+
+    const insertStmt = db.prepare('INSERT INTO MediaTypes (name) VALUES (?)');
+    mediaTypes.forEach(name => insertStmt.run(name));
+    debugLog('Initialized default media types');
+  }
+
+  // Check and populate SourceTypes
+  const sourceTypesCount = db.prepare('SELECT COUNT(*) as count FROM SourceTypes').get().count;
+  if (sourceTypesCount === 0) {
+    const sourceTypes = [
+      'Digital Camera',
+      'Phone',
+      'Scanned Photo',
+      'Scanned Document',
+      'Internet',
+      'Other'
+    ];
+
+    const insertStmt = db.prepare('INSERT INTO SourceTypes (name) VALUES (?)');
+    sourceTypes.forEach(name => insertStmt.run(name));
+    debugLog('Initialized default source types');
   }
 }
 
@@ -238,7 +167,6 @@ function getAllMedia() {
 // Add media to the database
 function addMedia(mediaData) {
   try {
-    if (!db) initializeDatabase();
     if (!db) throw new Error('Database not initialized');
     
     const stmt = db.prepare(`
@@ -537,7 +465,6 @@ function getMemoryNotes(mediaId) {
 
 function addMemoryNote(mediaId, { authorName = '', content = '' } = {}) {
   try {
-    if (!db) initializeDatabase();
     if (!db) throw new Error('Database not initialized');
     const trimmedContent = String(content || '').trim();
     if (!trimmedContent) throw new Error('Note content is required');
@@ -693,7 +620,6 @@ function replaceMediaPeople(mediaId, people = []) {
 
 function updateMediaWithRelations(id, mediaData) {
   try {
-    if (!db) initializeDatabase();
     if (!db) throw new Error('Database not initialized');
 
     db.prepare('BEGIN').run();
@@ -727,7 +653,7 @@ function updateMediaWithRelations(id, mediaData) {
     db.prepare('COMMIT').run();
     return getMediaDetails(id);
   } catch (error) {
-    db?.prepare('ROLLBACK').run();
+    if (db?.inTransaction) db.prepare('ROLLBACK').run();
     console.error('Error updating media with relations:', error);
     throw error;
   }
@@ -754,7 +680,6 @@ function getDashboardSummary() {
 
 function getVaultStatistics() {
   try {
-    if (!db) initializeDatabase();
     if (!db) {
       return {
         databaseConnected: false,
@@ -1039,7 +964,6 @@ function getDateMedia(year) {
 
 function updateCollectionDetails(id, { name, description = '' }) {
   try {
-    if (!db) initializeDatabase();
     if (!db) throw new Error('Database not initialized');
     if (String(id) === UNGROUPED_COLLECTION_ID) throw new Error('Ungrouped Memories is a system grouping and cannot be edited');
     const trimmedName = String(name || '').trim();
@@ -1058,7 +982,6 @@ function updateCollectionDetails(id, { name, description = '' }) {
 
 function deleteCollectionIfEmpty(id) {
   try {
-    if (!db) initializeDatabase();
     if (!db) throw new Error('Database not initialized');
     if (String(id) === UNGROUPED_COLLECTION_ID) {
       return { success: false, blocked: true, mediaCount: 0, error: 'Ungrouped Memories is a system grouping and cannot be deleted' };
@@ -1149,7 +1072,6 @@ function getPeople() {
 // Add a tag (if it doesn't exist) and return its ID
 function addTag(name) {
   try {
-    if (!db) initializeDatabase();
     if (!db) throw new Error('Database not initialized');
     
     // Check if tag exists
@@ -1171,7 +1093,6 @@ function addTag(name) {
 // Add a person (if they don't exist) and return their ID
 function addPerson(name) {
   try {
-    if (!db) initializeDatabase();
     if (!db) throw new Error('Database not initialized');
     
     // Check if person exists
@@ -1193,7 +1114,6 @@ function addPerson(name) {
 // Link a tag to a media item
 function linkTagToMedia(mediaId, tagId) {
   try {
-    if (!db) initializeDatabase();
     if (!db) throw new Error('Database not initialized');
     
     const stmt = db.prepare('INSERT OR IGNORE INTO MediaTags (media_id, tag_id) VALUES (?, ?)');
@@ -1208,7 +1128,6 @@ function linkTagToMedia(mediaId, tagId) {
 // Link a person to a media item
 function linkPersonToMedia(mediaId, personId) {
   try {
-    if (!db) initializeDatabase();
     if (!db) throw new Error('Database not initialized');
     
     const stmt = db.prepare('INSERT OR IGNORE INTO MediaPeople (media_id, person_id) VALUES (?, ?)');
@@ -1223,7 +1142,6 @@ function linkPersonToMedia(mediaId, personId) {
 // Add a new collection with description
 function addCollection(name, description = '') {
   try {
-    if (!db) initializeDatabase();
     if (!db) throw new Error('Database not initialized');
     if (isSystemCollectionName(name)) return null;
     
@@ -1247,7 +1165,6 @@ function addCollection(name, description = '') {
 // Update media record
 function updateMedia(id, mediaData) {
   try {
-    if (!db) initializeDatabase();
     if (!db) throw new Error('Database not initialized');
     
     const stmt = db.prepare(`
@@ -1285,7 +1202,6 @@ function updateMedia(id, mediaData) {
 // Delete media record
 function deleteMedia(id) {
   try {
-    if (!db) initializeDatabase();
     if (!db) throw new Error('Database not initialized');
     
     // Begin transaction
@@ -1311,7 +1227,7 @@ function deleteMedia(id) {
       return info.changes > 0;
     } catch (error) {
       // Rollback transaction in case of error
-      db.prepare('ROLLBACK').run();
+      if (db.inTransaction) db.prepare('ROLLBACK').run();
       throw error;
     }
   } catch (error) {
@@ -1320,9 +1236,7 @@ function deleteMedia(id) {
   }
 }
 
-module.exports = {
-  initializeDatabase,
-  resetDatabaseConnection,
+const operations = {
   getAllMedia,
   addMedia,
   searchMedia,
@@ -1354,3 +1268,17 @@ module.exports = {
   updateMediaWithRelations,
   deleteMedia
 };
+module.exports = { prepareDatabase };
+for (const [name, operation] of Object.entries(operations)) {
+  module.exports[name] = (...args) => {
+    db = assertActiveLibrary().connection;
+    try {
+      return operation(...args);
+    } catch (error) {
+      if (/^SQLITE_(IOERR|CANTOPEN|READONLY|CORRUPT|NOTADB)(_|$)/.test(error.code || '')) closeLibrary();
+      throw error;
+    } finally {
+      db = null;
+    }
+  };
+}

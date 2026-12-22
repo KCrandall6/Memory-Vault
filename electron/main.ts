@@ -5,6 +5,7 @@ import { app, BrowserWindow, ipcMain, dialog, shell } from 'electron';
 import { fileURLToPath } from 'url';
 import path from 'path';
 import fs from 'fs/promises';
+import { constants } from 'node:fs';
 // @ts-expect-error - CommonJS helper declaration is not resolved by bundler mode
 import storageRoot from './storage-root.cjs';
 
@@ -19,15 +20,17 @@ import { processMediaFile } from './file-handler.js';
 import { setupUpdater, scheduleAutomaticUpdateCheck } from './updater.js';
 
 const {
-  LIBRARY_FOLDER_NAME,
   ARCHIVE_FOLDER_NAME,
   DATABASE_FILENAME,
   SETTINGS_FILENAME,
   getSettingsPath,
-  looksLikeLibrary,
-  isAdoptableLegacyLibrary,
-  getActiveLibraryPath,
-  setActiveLibraryPath,
+  createLibrary,
+  openLibrary,
+  resumeLibrary,
+  assertActiveLibrary,
+  closeLibrary,
+  getLibraryStatus: getStorageStatus,
+  isSameOrInside,
   resolveArchiveFilePath,
   resolveStorageRoot
 } = storageRoot;
@@ -201,8 +204,7 @@ async function getDiskStats(targetPath: string) {
   }
 }
 
-function getVaultPaths() {
-  const vaultRoot = resolveStorageRoot();
+function getVaultPaths(vaultRoot = resolveStorageRoot()) {
   const archivePath = path.join(vaultRoot, ARCHIVE_FOLDER_NAME);
   const databasePath = path.join(vaultRoot, DATABASE_FILENAME);
 
@@ -218,101 +220,37 @@ function getVaultPaths() {
   };
 }
 
-async function initializeSelectedLibrary(libraryPath: string) {
-  await fs.mkdir(libraryPath, { recursive: true });
-  await fs.mkdir(path.join(libraryPath, ARCHIVE_FOLDER_NAME), { recursive: true });
-  setActiveLibraryPath(libraryPath);
-  dbOperations.resetDatabaseConnection?.();
-  dbOperations.initializeDatabase?.();
-  return getVaultPaths();
-}
-
-async function validateLibraryPath(candidatePath: string): Promise<{ valid: boolean; libraryPath?: string; error?: string }> {
-  if (!candidatePath) return { valid: false, error: 'Please choose a Memory Vault Library folder.' };
-  if (looksLikeLibrary(candidatePath)) return { valid: true, libraryPath: candidatePath };
-
-  const childLibraryPath = path.join(candidatePath, LIBRARY_FOLDER_NAME);
-  if (looksLikeLibrary(childLibraryPath)) return { valid: true, libraryPath: childLibraryPath };
-
-  return {
-    valid: false,
-    error: 'This does not look like a Memory Vault Library. Please choose a folder that contains memoryvault.db and Memory Vault Archive.'
-  };
-}
-
-async function chooseCreateNewLibrary(): Promise<{ success: boolean; canceled?: boolean; paths?: ReturnType<typeof getVaultPaths>; error?: string }> {
+async function chooseCreateNewLibrary() {
   const { canceled, filePaths } = await dialog.showOpenDialog({
     title: 'Choose where to keep your memories',
     properties: ['openDirectory', 'createDirectory']
   });
-
   if (canceled || filePaths.length === 0) return { success: false, canceled: true };
-
-  const parentPath = filePaths[0];
-  const preferredLibraryPath = path.join(parentPath, LIBRARY_FOLDER_NAME);
-  let libraryPath = preferredLibraryPath;
-
-  if (await pathExists(preferredLibraryPath)) {
-    if (looksLikeLibrary(preferredLibraryPath)) {
-      const paths = await initializeSelectedLibrary(preferredLibraryPath);
-      return { success: true, paths };
-    }
-    libraryPath = await resolveUniqueChildDirectory(parentPath, LIBRARY_FOLDER_NAME);
-  }
-
-  const paths = await initializeSelectedLibrary(libraryPath);
-  return { success: true, paths };
+  createLibrary(filePaths[0], dbOperations.prepareDatabase);
+  return { success: true, paths: getVaultPaths() };
 }
 
-async function chooseOpenExistingLibrary(): Promise<{ success: boolean; canceled?: boolean; paths?: ReturnType<typeof getVaultPaths>; error?: string }> {
+async function chooseOpenExistingLibrary() {
+  const status = getStorageStatus();
   const { canceled, filePaths } = await dialog.showOpenDialog({
-    title: 'Open an Existing Memory Vault Library',
+    title: status.reconnectRequired ? 'Reconnect existing library' : 'Open an Existing Memory Vault Library',
+    defaultPath: status.libraryPath ?? undefined,
     properties: ['openDirectory']
   });
-
   if (canceled || filePaths.length === 0) return { success: false, canceled: true };
-
-  const validation = await validateLibraryPath(filePaths[0]);
-  if (!validation.valid || !validation.libraryPath) {
-    return { success: false, error: validation.error };
-  }
-
-  const paths = await initializeSelectedLibrary(validation.libraryPath);
-  return { success: true, paths };
+  openLibrary(filePaths[0], dbOperations.prepareDatabase);
+  return { success: true, paths: getVaultPaths() };
 }
 
 function getLibraryStatus() {
-  const configuredLibraryPath = getActiveLibraryPath({ adoptLegacy: false });
-  if (configuredLibraryPath) {
-    if (!looksLikeLibrary(configuredLibraryPath)) {
-      return { configured: false, activeLibraryPath: null, paths: null };
-    }
-
-    try {
-      dbOperations.initializeDatabase?.();
-    } catch (error) {
-      console.error('Unable to initialize active Memory Vault Library:', error);
-      return { configured: false, activeLibraryPath: null, paths: null };
-    }
-
-    return { configured: true, activeLibraryPath: configuredLibraryPath, paths: getVaultPaths() };
-  }
-
-  const adoptedLegacyPath = getActiveLibraryPath({ adoptLegacy: true });
-  if (!adoptedLegacyPath || !isAdoptableLegacyLibrary(adoptedLegacyPath)) {
-    return { configured: false, activeLibraryPath: null, paths: null };
-  }
-
-  try {
-    dbOperations.initializeDatabase?.();
-  } catch (error) {
-    console.error('Unable to initialize legacy Memory Vault Library:', error);
-    return { configured: false, activeLibraryPath: null, paths: null };
-  }
-
-  return { configured: true, activeLibraryPath: adoptedLegacyPath, paths: getVaultPaths() };
+  const status = getStorageStatus();
+  return {
+    configured: status.configured,
+    activeLibraryPath: status.libraryPath,
+    reconnectRequired: status.reconnectRequired,
+    paths: status.configured ? getVaultPaths(status.libraryPath) : null
+  };
 }
-
 
 function formatTimestampForFolder(date = new Date()) {
   const pad = (value: number) => String(value).padStart(2, '0');
@@ -331,15 +269,16 @@ async function resolveUniqueChildDirectory(parentPath: string, baseName: string)
   return candidate;
 }
 
-async function copyFileWithStats(sourcePath: string, destinationPath: string, stats: CopyStats) {
-  await fs.mkdir(path.dirname(destinationPath), { recursive: true });
-  await fs.copyFile(sourcePath, destinationPath);
+async function copyFileWithStats(sourcePath: string, destinationPath: string, stats: CopyStats, checkLibrary: () => void) {
+  checkLibrary();
+  await fs.copyFile(sourcePath, destinationPath, constants.COPYFILE_EXCL);
   stats.copiedFileCount += 1;
   stats.totalBytesCopied += await getFileSize(sourcePath);
 }
 
-async function copyDirectoryWithStats(sourceDirectory: string, destinationDirectory: string, stats: CopyStats) {
-  await fs.mkdir(destinationDirectory, { recursive: true });
+async function copyDirectoryWithStats(sourceDirectory: string, destinationDirectory: string, stats: CopyStats, checkLibrary: () => void) {
+  checkLibrary();
+  await fs.mkdir(destinationDirectory);
   const entries = await fs.readdir(sourceDirectory, { withFileTypes: true });
 
   for (const entry of entries) {
@@ -347,15 +286,15 @@ async function copyDirectoryWithStats(sourceDirectory: string, destinationDirect
     const destinationPath = path.join(destinationDirectory, entry.name);
 
     if (entry.isDirectory()) {
-      await copyDirectoryWithStats(sourcePath, destinationPath, stats);
+      await copyDirectoryWithStats(sourcePath, destinationPath, stats, checkLibrary);
     } else if (entry.isFile()) {
-      await copyFileWithStats(sourcePath, destinationPath, stats);
+      await copyFileWithStats(sourcePath, destinationPath, stats, checkLibrary);
     }
   }
 }
 
 async function writeTextFileWithStats(destinationPath: string, contents: string, stats: CopyStats) {
-  await fs.writeFile(destinationPath, contents, 'utf8');
+  await fs.writeFile(destinationPath, contents, { encoding: 'utf8', flag: 'wx' });
   stats.copiedFileCount += 1;
   stats.totalBytesCopied += new TextEncoder().encode(contents).length;
 }
@@ -366,6 +305,8 @@ function buildShareableCopyReadme() {
 
 
 async function createVaultCopy(copyType: VaultCopyType): Promise<VaultCopyResult> {
+  const session = assertActiveLibrary();
+  const checkLibrary = () => { assertActiveLibrary(session); };
   const { canceled, filePaths } = await dialog.showOpenDialog({
     title: copyType === 'backup' ? 'Choose backup destination' : 'Choose shareable copy destination',
     properties: ['openDirectory', 'createDirectory']
@@ -375,8 +316,12 @@ async function createVaultCopy(copyType: VaultCopyType): Promise<VaultCopyResult
     return { success: false, canceled: true };
   }
 
-  const destinationParent = filePaths[0];
-  const paths = getVaultPaths();
+  const destinationParent = await fs.realpath(filePaths[0]);
+  checkLibrary();
+  const paths = getVaultPaths(session.root);
+  if (isSameOrInside(paths.archivePath, destinationParent)) {
+    return { success: false, error: 'Choose a backup location outside the media archive.' };
+  }
   const [databaseExists, archiveExists] = await Promise.all([
     pathExists(paths.databasePath),
     pathExists(paths.archivePath)
@@ -397,9 +342,10 @@ async function createVaultCopy(copyType: VaultCopyType): Promise<VaultCopyResult
   const databaseSizeBytes = await getFileSize(paths.databasePath);
   const archiveSizeBytes = await getDirectorySize(paths.archivePath);
 
-  await fs.mkdir(outputFolder, { recursive: false });
-  await copyFileWithStats(paths.databasePath, path.join(outputFolder, paths.databaseFileName), stats);
-  await copyDirectoryWithStats(paths.archivePath, path.join(outputFolder, paths.archiveFolderName), stats);
+  checkLibrary();
+  await fs.mkdir(outputFolder);
+  await copyFileWithStats(paths.databasePath, path.join(outputFolder, paths.databaseFileName), stats, checkLibrary);
+  await copyDirectoryWithStats(paths.archivePath, path.join(outputFolder, paths.archiveFolderName), stats, checkLibrary);
 
   const manifest = {
     createdAt: new Date().toISOString(),
@@ -414,12 +360,15 @@ async function createVaultCopy(copyType: VaultCopyType): Promise<VaultCopyResult
   };
 
   const manifestFileName = copyType === 'backup' ? 'backup-info.json' : 'copy-info.json';
+  checkLibrary();
   await writeTextFileWithStats(path.join(outputFolder, manifestFileName), `${JSON.stringify(manifest, null, 2)}\n`, stats);
 
   if (copyType === 'shareable-copy') {
+    checkLibrary();
     await writeTextFileWithStats(path.join(outputFolder, 'README-Start-Here.txt'), buildShareableCopyReadme(), stats);
   }
 
+  checkLibrary();
   createdVaultOutputFolders.add(path.normalize(outputFolder));
 
   return {
@@ -643,6 +592,7 @@ function setupIpcHandlers() {
   // File preview handler
   ipcMain.handle('get-file-preview', async (_, filePathOrUrl: string) => {
     try {
+      assertActiveLibrary();
       const previewPath = resolvePreviewFilePath(filePathOrUrl);
       if (!previewPath) {
         return null;
@@ -906,6 +856,7 @@ function setupIpcHandlers() {
 
     ipcMain.handle('download-media-file', async (_event, payload: { filePath: string; defaultFileName?: string }) => {
     try {
+      const session = assertActiveLibrary();
       const absolutePath = resolveArchiveFilePath(payload.filePath);
       if (!absolutePath) {
         throw new Error('File path was not provided.');
@@ -921,7 +872,17 @@ function setupIpcHandlers() {
         return { success: false, canceled: true };
       }
 
-      await fs.copyFile(absolutePath, filePath);
+      const destinationParent = await fs.realpath(path.dirname(filePath));
+      const destination = path.join(destinationParent, path.basename(filePath));
+      const existingDestination = await fs.lstat(destination).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error;
+        return null;
+      });
+      assertActiveLibrary(session);
+      if (isSameOrInside(session.root, destination) || existingDestination?.isSymbolicLink() || (existingDestination?.nlink ?? 0) > 1) {
+        return { success: false, error: 'Save exported files outside your library to a regular file.' };
+      }
+      await fs.copyFile(absolutePath, destination);
       return { success: true };
     } catch (error) {
       console.error('Error downloading media file:', error);
@@ -934,8 +895,9 @@ function setupIpcHandlers() {
     try {
       debugLog('Saving media:', data);
       
-      // Process the file
+      const session = assertActiveLibrary();
       const processedFile = await processMediaFile(data.filePath, path.basename(data.filePath));
+      assertActiveLibrary(session);
       
       // Prepare media data for database
       const mediaData: {
@@ -1046,6 +1008,8 @@ function createWindow() {
   }
 }
 
+app.on('will-quit', closeLibrary);
+
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
     app.quit();
@@ -1070,7 +1034,11 @@ app.whenReady().then(async () => {
     }
 
     // Database and archive directories are initialized after a Memory Vault Library is selected.
-    getLibraryStatus();
+    try {
+      resumeLibrary(dbOperations.prepareDatabase);
+    } catch (error) {
+      console.warn('Unable to reconnect to the saved Memory Vault Library:', error);
+    }
 
     setupIpcHandlers();
     setupUpdater({ getMainWindow: () => win });

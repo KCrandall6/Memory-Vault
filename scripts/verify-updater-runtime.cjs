@@ -7,8 +7,8 @@ const source = fs.readFileSync(mainPath, 'utf8');
 const namedImportPattern = /import\s*\{[^}]*\bautoUpdater\b[^}]*\}\s*from\s*["']electron-updater["']/;
 const electronUpdaterImportPattern = /from\s*["']electron-updater["']/;
 const createRequirePattern = /createRequire/;
-const requireElectronUpdaterPattern = /\b\w+\(["']electron-updater["']\)/;
-const autoUpdaterDestructurePattern = /\{\s*autoUpdater(?:\s*:\s*\w+)?\s*\}\s*=\s*\w+\(["']electron-updater["']\)/;
+const requireElectronUpdaterPattern = /[$\w]+\(["']electron-updater["']\)/;
+const autoUpdaterDestructurePattern = /\{\s*autoUpdater(?:\s*:\s*[$\w]+)?\s*\}\s*=\s*[$\w]+\(["']electron-updater["']\)/;
 
 if (namedImportPattern.test(source)) {
   console.error('dist-electron/main.js contains an unsafe ESM named runtime import of autoUpdater from electron-updater.');

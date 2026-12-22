@@ -44,6 +44,9 @@ jobs:
         # Verification builds intentionally disable publishing; tagged releases will use a separate explicit publishing command.
         run: npm run build:installer
 
+      - name: Test library selection and reconnection
+        run: npm test
+
       - name: Verify sandboxed preload output
         run: npm run verify:preload
 
