@@ -1,131 +1,312 @@
 const { app } = require('electron');
-const path = require('path');
-const fs = require('fs');
-const { fileURLToPath } = require('url');
+const { randomUUID } = require('node:crypto');
+const path = require('node:path');
+const fs = require('node:fs');
+const { fileURLToPath } = require('node:url');
+const Database = require('better-sqlite3');
 
 const LIBRARY_FOLDER_NAME = 'Memory Vault Library';
 const ARCHIVE_FOLDER_NAME = 'Memory Vault Archive';
 const DATABASE_FILENAME = 'memoryvault.db';
 const SETTINGS_FILENAME = 'memory-vault-settings.json';
+const UNAVAILABLE = 'Your expected Memory Vault Library is unavailable or has changed. Reconnect it before continuing.';
+const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
+let active = null;
 
 function getSettingsPath() {
   return path.join(app.getPath('userData'), SETTINGS_FILENAME);
 }
 
-function readSettings() {
+function readSettings({ strict = false } = {}) {
   try {
-    const settingsPath = getSettingsPath();
-    if (!fs.existsSync(settingsPath)) return {};
-    return JSON.parse(fs.readFileSync(settingsPath, 'utf8')) || {};
+    const settings = JSON.parse(fs.readFileSync(getSettingsPath(), 'utf8'));
+    if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
+      throw new Error('Invalid Memory Vault settings.');
+    }
+    return settings;
   } catch (error) {
+    if (error.code === 'ENOENT') return {};
+    if (strict) throw error;
     console.warn('Unable to read Memory Vault settings:', error);
     return {};
   }
 }
 
 function writeSettings(settings) {
+  readSettings({ strict: true });
   const settingsPath = getSettingsPath();
+  const temporaryPath = settingsPath + '.' + randomUUID() + '.tmp';
   fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
-  fs.writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, 'utf8');
-}
-
-function looksLikeLibrary(libraryPath) {
-  if (!libraryPath) return false;
-  return fs.existsSync(path.join(libraryPath, DATABASE_FILENAME)) && fs.existsSync(path.join(libraryPath, ARCHIVE_FOLDER_NAME));
-}
-
-function directoryHasFiles(directoryPath) {
+  fs.writeFileSync(temporaryPath, JSON.stringify(settings, null, 2) + '\n', { flag: 'wx' });
   try {
-    if (!fs.existsSync(directoryPath) || !fs.statSync(directoryPath).isDirectory()) return false;
-    return fs.readdirSync(directoryPath).length > 0;
+    fs.renameSync(temporaryPath, settingsPath);
+  } finally {
+    fs.rmSync(temporaryPath, { force: true });
+  }
+}
+
+function readSelection() {
+  const { activeLibraryPath, activeLibraryId } = readSettings({ strict: true });
+  if ((activeLibraryPath !== undefined && typeof activeLibraryPath !== 'string') ||
+      (activeLibraryId !== undefined && (!activeLibraryPath || typeof activeLibraryId !== 'string' || !UUID.test(activeLibraryId)))) {
+    throw new Error('The saved Memory Vault library selection is invalid.');
+  }
+  return { libraryPath: activeLibraryPath || null, id: activeLibraryId || null };
+}
+
+function libraryPaths(root) {
+  return {
+    root,
+    archivePath: path.join(root, ARCHIVE_FOLDER_NAME),
+    databasePath: path.join(root, DATABASE_FILENAME),
+  };
+}
+
+function fileIdentity(filePath, isDirectory) {
+  const stat = fs.lstatSync(filePath, { bigint: true });
+  if (isDirectory ? !stat.isDirectory() : !stat.isFile()) {
+    throw new Error('The library must contain a regular database file and archive directory.');
+  }
+  return [stat.dev, stat.ino, stat.birthtimeNs].join(':');
+}
+
+function fingerprint(paths) {
+  return [
+    fileIdentity(paths.root, true),
+    fileIdentity(paths.archivePath, true),
+    fileIdentity(paths.databasePath, false),
+  ].join('/');
+}
+
+function databaseId(connection) {
+  const table = connection.prepare("SELECT type FROM sqlite_master WHERE name = 'MemoryVaultIdentity' COLLATE NOCASE").get();
+  if (!table) return null;
+  if (table.type !== 'table') throw new Error('Invalid Memory Vault library identity.');
+  const rows = connection.prepare('SELECT library_id FROM MemoryVaultIdentity LIMIT 2').all();
+  if (rows.length !== 1 || !UUID.test(rows[0].library_id)) {
+    throw new Error('Invalid Memory Vault library identity.');
+  }
+  return rows[0].library_id;
+}
+
+function assertLibrarySchema(connection) {
+  // Recognize legacy libraries before any CREATE or ALTER statements.
+  const required = {
+    Media: ['id', 'file_name', 'file_path', 'thumbnail_path', 'title', 'description', 'media_type_id', 'source_type_id', 'capture_date', 'location', 'collection_id', 'created_at'],
+    MediaTypes: ['id', 'name'],
+    SourceTypes: ['id', 'name'],
+    Collections: ['id', 'name', 'description'],
+    People: ['id', 'name'],
+    Tags: ['id', 'name'],
+    MediaPeople: ['media_id', 'person_id'],
+    MediaTags: ['media_id', 'tag_id'],
+    Comments: ['id', 'media_id', 'content', 'created_at'],
+  };
+  const tables = new Set(connection.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").pluck().all());
+  for (const [table, columns] of Object.entries(required)) {
+    const actual = new Set(connection.pragma('table_info(' + table + ')').map((column) => column.name));
+    if (!tables.has(table) || !columns.every((name) => actual.has(name))) {
+      throw new Error('The database does not have a recognized Memory Vault schema.');
+    }
+  }
+}
+
+function probeDatabase(paths, validate) {
+  // A WAL reader can create sidecars. Memory Vault uses rollback journaling.
+  const header = Buffer.alloc(20);
+  const descriptor = fs.openSync(paths.databasePath, 'r');
+  try {
+    if (fs.readSync(descriptor, header, 0, header.length, 0) !== header.length) {
+      throw new Error('The library database is incomplete.');
+    }
+  } finally {
+    fs.closeSync(descriptor);
+  }
+  if (header[18] === 2 || header[19] === 2) {
+    throw new Error('This library uses SQLite WAL journaling. Open a clean rollback-journal copy.');
+  }
+  const connection = new Database(paths.databasePath, { readonly: true, fileMustExist: true, timeout: 250 });
+  try {
+    if (validate) {
+      if (connection.pragma('quick_check', { simple: true }) !== 'ok') {
+        throw new Error('The library database did not pass SQLite validation.');
+      }
+      assertLibrarySchema(connection);
+    }
+    return databaseId(connection);
+  } finally {
+    connection.close();
+  }
+}
+
+function nativeRoot(selectedPath) {
+  if (!path.isAbsolute(selectedPath) || (process.platform === 'win32' && !/^(?:[a-z]:[\\/]|\\\\)/i.test(selectedPath))) {
+    throw new Error('Select a library folder using its full path.');
+  }
+  return fs.realpathSync.native(selectedPath);
+}
+
+function isSameOrInside(parent, candidate) {
+  const relative = path.relative(parent, candidate);
+  return relative === '' || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep));
+}
+
+function existsEntry(location) {
+  try {
+    fs.lstatSync(location);
+    return true;
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+function existingLibraryRoot(selectedPath) {
+  const root = nativeRoot(selectedPath);
+  const paths = libraryPaths(root);
+  if (existsEntry(paths.databasePath) || existsEntry(paths.archivePath)) return root;
+  const child = path.join(root, LIBRARY_FOLDER_NAME);
+  fileIdentity(child, true);
+  return child;
+}
+
+function assertOutsideLibrary(parent) {
+  for (let current = parent; ; current = path.dirname(current)) {
+    const { archivePath, databasePath } = libraryPaths(current);
+    if (existsEntry(archivePath) || existsEntry(databasePath)) {
+      throw new Error('Choose a location outside any existing Memory Vault Library.');
+    }
+    if (current === path.dirname(current)) return;
+  }
+}
+
+function closeLibrary() {
+  const previous = active;
+  active = null;
+  if (previous) {
+    try {
+      previous.connection.close();
+    } catch (error) {
+      console.warn('Unable to close the previous Memory Vault connection:', error);
+    }
+  }
+}
+
+function assertActiveLibrary(expectedSession = active) {
+  if (!active || active !== expectedSession) throw new Error(UNAVAILABLE);
+  try {
+    if (fingerprint(active) !== active.fingerprint || probeDatabase(active, false) !== active.id ||
+        fingerprint(active) !== active.fingerprint) {
+      throw new Error('The library identity or filesystem objects changed.');
+    }
   } catch {
-    return false;
+    closeLibrary();
+    throw new Error(UNAVAILABLE);
+  }
+  return active;
+}
+
+function activateLibrary(root, prepareDatabase, { create = false, expectedId = null, save = true } = {}) {
+  const paths = libraryPaths(root);
+  const initialFingerprint = fingerprint(paths);
+  const originalId = create ? null : probeDatabase(paths, true);
+  if (expectedId && originalId !== expectedId) {
+    throw new Error('This folder does not contain your expected Memory Vault Library.');
+  }
+  if (fingerprint(paths) !== initialFingerprint) throw new Error(UNAVAILABLE);
+
+  const connection = new Database(paths.databasePath, { fileMustExist: true, timeout: 1000 });
+  const id = originalId || randomUUID();
+  try {
+    connection.pragma('foreign_keys = ON');
+    if (fingerprint(paths) !== initialFingerprint || databaseId(connection) !== originalId) throw new Error(UNAVAILABLE);
+    connection.transaction(() => {
+      if (fingerprint(paths) !== initialFingerprint || databaseId(connection) !== originalId) throw new Error(UNAVAILABLE);
+      if (create || !originalId) {
+        prepareDatabase(connection);
+        assertLibrarySchema(connection);
+        connection.exec('CREATE TABLE MemoryVaultIdentity (library_id TEXT NOT NULL PRIMARY KEY)');
+        connection.prepare('INSERT INTO MemoryVaultIdentity (library_id) VALUES (?)').run(id);
+      }
+      if (fingerprint(paths) !== initialFingerprint) throw new Error(UNAVAILABLE);
+    }).immediate();
+    if (fingerprint(paths) !== initialFingerprint || probeDatabase(paths, false) !== id) throw new Error(UNAVAILABLE);
+    if (save) writeSettings({ ...readSettings({ strict: true }), activeLibraryPath: root, activeLibraryId: id });
+    closeLibrary();
+    active = { ...paths, fingerprint: initialFingerprint, id, connection };
+    return root;
+  } catch (error) {
+    connection.close();
+    throw error;
   }
 }
 
-function isAdoptableLegacyLibrary(candidatePath) {
-  if (!candidatePath) return false;
-  if (looksLikeLibrary(candidatePath)) return true;
-
-  const databasePath = path.join(candidatePath, DATABASE_FILENAME);
-  if (fs.existsSync(databasePath)) return true;
-
-  const archivePath = path.join(candidatePath, ARCHIVE_FOLDER_NAME);
-  return directoryHasFiles(archivePath);
-}
-
-function getLegacyVaultCandidates() {
-  const candidates = [
-    path.join(app.getPath('userData'), 'MemoryVault')
-  ];
-
-  if (app.isPackaged) {
-    candidates.push(path.dirname(process.execPath));
+function createLibrary(selectedParent, prepareDatabase) {
+  if (readSelection().libraryPath) throw new Error('Reconnect your existing library before creating a new one.');
+  const parent = nativeRoot(selectedParent);
+  assertOutsideLibrary(parent);
+  const root = path.join(parent, LIBRARY_FOLDER_NAME);
+  try {
+    // Exclusive creation prevents reusing an existing or partially created library.
+    fs.mkdirSync(root);
+  } catch (error) {
+    if (error.code === 'EEXIST') {
+      throw new Error('A Memory Vault Library folder already exists here. Open it or choose another location.');
+    }
+    throw error;
   }
-
-  return Array.from(new Set(candidates.map((candidate) => path.normalize(candidate))));
+  const paths = libraryPaths(root);
+  fs.mkdirSync(paths.archivePath);
+  fs.closeSync(fs.openSync(paths.databasePath, 'wx'));
+  return activateLibrary(root, prepareDatabase, { create: true });
 }
 
-function adoptLegacyLibraryIfPresent() {
-  const settings = readSettings();
-  if (settings.activeLibraryPath) return settings.activeLibraryPath;
-
-  const legacyPath = getLegacyVaultCandidates().find(isAdoptableLegacyLibrary);
-  if (!legacyPath) return null;
-
-  writeSettings({ ...settings, activeLibraryPath: legacyPath });
-  return legacyPath;
+function openLibrary(selectedPath, prepareDatabase) {
+  const { id } = readSelection();
+  return activateLibrary(existingLibraryRoot(selectedPath), prepareDatabase, { expectedId: id });
 }
 
-function getActiveLibraryPath({ adoptLegacy = true } = {}) {
-  const settings = readSettings();
-  if (settings.activeLibraryPath) return settings.activeLibraryPath;
-  return adoptLegacy ? adoptLegacyLibraryIfPresent() : null;
+function resumeLibrary(prepareDatabase) {
+  const { id, libraryPath } = readSelection();
+  // A path-only legacy setting cannot tell us which drive is present.
+  if (id) activateLibrary(nativeRoot(libraryPath), prepareDatabase, { expectedId: id, save: false });
 }
 
-function setActiveLibraryPath(libraryPath) {
-  const settings = readSettings();
-  const normalizedLibraryPath = path.normalize(libraryPath);
-  writeSettings({ ...settings, activeLibraryPath: normalizedLibraryPath });
-  return normalizedLibraryPath;
+function getLibraryStatus() {
+  let libraryPath = null;
+  try {
+    ({ libraryPath } = readSelection());
+    if (active) {
+      const session = assertActiveLibrary();
+      return { configured: true, libraryPath: session.root, reconnectRequired: false };
+    }
+    if (!libraryPath) {
+      const candidates = [path.join(app.getPath('userData'), 'MemoryVault')];
+      if (app.isPackaged) candidates.push(path.dirname(process.execPath));
+      libraryPath = candidates.find((candidate) => {
+        const { databasePath, archivePath } = libraryPaths(candidate);
+        return fs.existsSync(databasePath) && fs.existsSync(archivePath);
+      }) || null;
+    }
+    return { configured: false, libraryPath, reconnectRequired: Boolean(libraryPath) };
+  } catch {
+    closeLibrary();
+    return { configured: false, libraryPath, reconnectRequired: true };
+  }
 }
 
 function resolveStorageRoot() {
-  const activeLibraryPath = getActiveLibraryPath();
-  if (!activeLibraryPath) {
-    throw new Error('No Memory Vault Library has been selected yet.');
-  }
-  return activeLibraryPath;
-}
-
-function ensureStorageRoot() {
-  const root = resolveStorageRoot();
-  if (!fs.existsSync(root)) {
-    fs.mkdirSync(root, { recursive: true });
-  }
-  return root;
-}
-
-function ensureArchiveDirectory() {
-  const root = ensureStorageRoot();
-  const archiveDir = path.join(root, ARCHIVE_FOLDER_NAME);
-  if (!fs.existsSync(archiveDir)) {
-    fs.mkdirSync(archiveDir, { recursive: true });
-  }
-  return archiveDir;
+  return assertActiveLibrary().root;
 }
 
 function resolveArchiveFilePath(relativePath) {
   if (!relativePath) return null;
+  if (!active) throw new Error(UNAVAILABLE);
+  const { root } = active;
   const cleaned = relativePath.startsWith('file://') ? fileURLToPath(relativePath) : relativePath;
   const normalized = cleaned.replace(/\\/g, '/');
   if (path.isAbsolute(normalized)) return normalized;
-  return path.join(resolveStorageRoot(), normalized);
-}
-
-function getDatabasePath() {
-  const root = ensureStorageRoot();
-  return path.join(root, DATABASE_FILENAME);
+  return path.join(root, normalized);
 }
 
 module.exports = {
@@ -136,15 +317,13 @@ module.exports = {
   getSettingsPath,
   readSettings,
   writeSettings,
-  looksLikeLibrary,
-  isAdoptableLegacyLibrary,
-  getLegacyVaultCandidates,
-  adoptLegacyLibraryIfPresent,
-  getActiveLibraryPath,
-  setActiveLibraryPath,
+  createLibrary,
+  openLibrary,
+  resumeLibrary,
+  getLibraryStatus,
+  assertActiveLibrary,
+  closeLibrary,
+  isSameOrInside,
   resolveStorageRoot,
-  ensureStorageRoot,
-  ensureArchiveDirectory,
-  getDatabasePath,
   resolveArchiveFilePath,
 };

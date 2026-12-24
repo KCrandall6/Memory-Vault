@@ -98,7 +98,7 @@ type VaultCopyResult = {
   error?: string;
 };
 
-type LibraryStatus = { configured: boolean; activeLibraryPath: string | null; paths: VaultPaths | null };
+type LibraryStatus = { configured: boolean; reconnectRequired: boolean; activeLibraryPath: string | null; paths: VaultPaths | null };
 
 interface ElectronAPI {
   getUpdateState: () => Promise<UpdateState>;
