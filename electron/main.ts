@@ -437,6 +437,13 @@ function setupIpcHandlers() {
         return await handler(event);
       } catch (error) {
         console.error('Vault transfer failed:', error);
+        const code = error instanceof Error && 'code' in error ? error.code : undefined;
+        if (code === 'ENOSPC') {
+          return { success: false, error: 'The destination drive ran out of space. Free space or choose another drive, then try again.' };
+        }
+        if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') {
+          return { success: false, error: 'Memory Vault could not access a file or folder. Check permissions and write protection, then try again.' };
+        }
         return { success: false, error: error instanceof Error ? error.message : 'Unable to complete the library copy.' };
       }
     }));

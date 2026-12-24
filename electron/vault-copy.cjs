@@ -63,7 +63,13 @@ async function digest(location, check) {
 async function copyFile(source, target, check) {
   check();
   const before = fileStamp(source);
-  await fsp.copyFile(source, target, fs.constants.COPYFILE_EXCL);
+  try {
+    await fsp.copyFile(source, target, fs.constants.COPYFILE_EXCL);
+  } catch (error) {
+    // Prefer the source or destination session error if a drive disappeared mid-copy.
+    check();
+    throw error;
+  }
   check();
   if (fileStamp(source) !== before) throw new Error('A file changed during the copy: ' + path.basename(source));
 }
@@ -139,9 +145,15 @@ function archiveReference(value, root) {
   if (candidate === archive || !storage.isSameOrInside(archive, candidate)) {
     throw new Error('A memory references a file outside the archive. Move it into the library before making a verified copy.');
   }
-  const canonical = fs.realpathSync.native(candidate);
+  let canonical;
+  try {
+    canonical = fs.realpathSync.native(candidate);
+    fileStamp(canonical);
+  } catch (error) {
+    if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+    throw new Error('A referenced media file or thumbnail is missing: ' + path.basename(candidate) + '. Reconnect the drive or recover the file before trying again.');
+  }
   if (path.relative(candidate, canonical) !== '') throw new Error('An archived file is reached through a link or junction.');
-  fileStamp(canonical);
   return path.relative(root, canonical).split(path.sep).join('/');
 }
 
@@ -262,10 +274,19 @@ async function restoreBackup(selection, destination, protectedPaths, report) {
       storage.existsEntry(path.join(backup, INCOMPLETE_MARKER))) throw new Error('That backup is incomplete.');
   const checkBackup = checkedDirectory(backup, () => {});
   const manifestPath = path.join(backup, BACKUP_MANIFEST);
+  if (!storage.existsEntry(manifestPath)) {
+    throw new Error('Choose a verified Memory Vault backup folder containing backup-info.json.');
+  }
   const manifestStamp = fileStamp(manifestPath);
-  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  let manifest;
+  try {
+    manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    throw new Error('The backup inventory is unreadable. Choose another verified backup.');
+  }
   if (manifest?.formatVersion !== FORMAT || manifest.kind !== 'backup' || !UUID.test(manifest.libraryId)) {
-    throw new Error('Choose a verified Memory Vault backup created by this version or later.');
+    throw new Error('Choose a Memory Vault backup in the supported verified format.');
   }
   const checkSource = () => {
     checkBackup();

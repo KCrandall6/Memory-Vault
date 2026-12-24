@@ -173,8 +173,12 @@ function existingLibraryRoot(selectedPath) {
   return child;
 }
 
+function isIncompleteFolder(root) {
+  return path.basename(root).toLowerCase().startsWith(INCOMPLETE_PREFIX) || existsEntry(path.join(root, INCOMPLETE_MARKER));
+}
+
 function assertOpenableFolder(root) {
-  if (path.basename(root).toLowerCase().startsWith(INCOMPLETE_PREFIX) || existsEntry(path.join(root, INCOMPLETE_MARKER))) {
+  if (isIncompleteFolder(root)) {
     throw new Error('This copy is incomplete. Choose a completed library or backup.');
   }
   if (existsEntry(path.join(root, BACKUP_MANIFEST))) {
@@ -184,10 +188,10 @@ function assertOpenableFolder(root) {
 
 function assertOutsideLibrary(parent) {
   for (let current = parent; ; current = path.dirname(current)) {
-    assertOpenableFolder(current);
     const { archivePath, databasePath } = libraryPaths(current);
-    if (existsEntry(archivePath) || existsEntry(databasePath)) {
-      throw new Error('Choose a location outside any existing Memory Vault Library.');
+    if (existsEntry(archivePath) || existsEntry(databasePath) ||
+        existsEntry(path.join(current, BACKUP_MANIFEST)) || isIncompleteFolder(current)) {
+      throw new Error('Choose a destination outside any existing Memory Vault Library, backup, or incomplete copy.');
     }
     if (current === path.dirname(current)) return;
   }

@@ -151,6 +151,17 @@ fixture('restore rejects a corrupted backup database and publishes nothing', asy
   assert.equal(storage.assertActiveLibrary().id, session.id);
 });
 
+fixture('restore explains a missing or malformed backup inventory', async () => {
+  const { session, output, recovery } = setup();
+  const saved = await backup(session, output);
+  const manifest = manifestPath(saved.destinationPath);
+  fs.writeFileSync(manifest, '{broken');
+  await assert.rejects(restoreBackup(saved.destinationPath, recovery, [], quiet), /inventory is unreadable/);
+  fs.unlinkSync(manifest);
+  await assert.rejects(restoreBackup(saved.destinationPath, recovery, [], quiet), /folder containing backup-info/);
+  assert.deepEqual(fs.readdirSync(recovery), []);
+});
+
 fixture('restore rejects altered media and missing archive content', async () => {
   const { session, output, recovery } = setup();
   const source = await backup(session, output);
@@ -165,7 +176,7 @@ fixture('restore rejects altered media and missing archive content', async () =>
 fixture('backup with a missing referenced file cannot be opened or restored', async () => {
   const { session, media, output, recovery } = setup();
   fs.unlinkSync(media);
-  await assert.rejects(backup(session, output), /ENOENT|missing/i);
+  await assert.rejects(backup(session, output), /referenced media file or thumbnail is missing: Family image\.jpg/i);
   const names = fs.readdirSync(output);
   assert.equal(names.length, 1);
   const incomplete = path.join(output, names[0]);
@@ -188,6 +199,7 @@ fixture('backup and restore reject nested destinations and Windows junction alia
   await assert.rejects(backup(session, session.root), /outside/);
   await assert.rejects(backup(session, session.archivePath), /outside/);
   const source = await backup(session, output);
+  await assert.rejects(backup(session, source.destinationPath), /destination outside.*backup/);
   await assert.rejects(restoreBackup(source.destinationPath, source.destinationPath, [], quiet), /outside/);
   await assert.rejects(restoreBackup(source.destinationPath, session.root, [session.root], quiet), /outside/);
   if (process.platform === 'win32') {
