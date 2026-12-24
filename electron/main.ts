@@ -1,11 +1,10 @@
 // eslint-disable-next-line @typescript-eslint/triple-slash-reference
 /// <reference path="./storage-root.d.ts" />
 // electron/main.ts - cleaned version
-import { app, BrowserWindow, ipcMain, dialog, shell } from 'electron';
+import { app, BrowserWindow, ipcMain, dialog, shell, type IpcMainInvokeEvent } from 'electron';
 import { fileURLToPath } from 'url';
 import path from 'path';
 import fs from 'fs/promises';
-import { constants } from 'node:fs';
 // @ts-expect-error - CommonJS helper declaration is not resolved by bundler mode
 import storageRoot from './storage-root.cjs';
 
@@ -17,6 +16,8 @@ import dbOperations from './database.cjs';
 
 // Import file handler as ES module
 import { processMediaFile } from './file-handler.js';
+import { createVaultCopy, restoreBackup, type VaultTransferProgress } from './vault-copy.cjs';
+import { runTransfer, runMutation } from './library-operations.cjs';
 import { setupUpdater, scheduleAutomaticUpdateCheck } from './updater.js';
 
 const {
@@ -26,6 +27,9 @@ const {
   getSettingsPath,
   createLibrary,
   openLibrary,
+  openRestoredLibrary,
+  assertOutsideLibrary,
+  readSettings,
   resumeLibrary,
   assertActiveLibrary,
   closeLibrary,
@@ -97,22 +101,6 @@ type VaultMediaRecord = {
   file_name?: string | null;
   file_path?: string | null;
   media_type?: string | null;
-};
-
-type VaultCopyType = 'backup' | 'shareable-copy';
-
-type CopyStats = {
-  copiedFileCount: number;
-  totalBytesCopied: number;
-};
-
-type VaultCopyResult = {
-  success: boolean;
-  destinationPath?: string;
-  copiedFileCount?: number;
-  totalBytesCopied?: number;
-  canceled?: boolean;
-  error?: string;
 };
 
 const createdVaultOutputFolders = new Set<string>();
@@ -252,131 +240,42 @@ function getLibraryStatus() {
   };
 }
 
-function formatTimestampForFolder(date = new Date()) {
-  const pad = (value: number) => String(value).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}`;
+function transferProgress(event: IpcMainInvokeEvent) {
+  return (progress: VaultTransferProgress) => {
+    if (!event.sender.isDestroyed()) event.sender.send('vault-transfer-progress', progress);
+  };
 }
 
-async function resolveUniqueChildDirectory(parentPath: string, baseName: string) {
-  let candidate = path.join(parentPath, baseName);
-  let suffix = 2;
-
-  while (await pathExists(candidate)) {
-    candidate = path.join(parentPath, `${baseName}-${suffix}`);
-    suffix += 1;
-  }
-
-  return candidate;
-}
-
-async function copyFileWithStats(sourcePath: string, destinationPath: string, stats: CopyStats, checkLibrary: () => void) {
-  checkLibrary();
-  await fs.copyFile(sourcePath, destinationPath, constants.COPYFILE_EXCL);
-  stats.copiedFileCount += 1;
-  stats.totalBytesCopied += await getFileSize(sourcePath);
-}
-
-async function copyDirectoryWithStats(sourceDirectory: string, destinationDirectory: string, stats: CopyStats, checkLibrary: () => void) {
-  checkLibrary();
-  await fs.mkdir(destinationDirectory);
-  const entries = await fs.readdir(sourceDirectory, { withFileTypes: true });
-
-  for (const entry of entries) {
-    const sourcePath = path.join(sourceDirectory, entry.name);
-    const destinationPath = path.join(destinationDirectory, entry.name);
-
-    if (entry.isDirectory()) {
-      await copyDirectoryWithStats(sourcePath, destinationPath, stats, checkLibrary);
-    } else if (entry.isFile()) {
-      await copyFileWithStats(sourcePath, destinationPath, stats, checkLibrary);
-    }
-  }
-}
-
-async function writeTextFileWithStats(destinationPath: string, contents: string, stats: CopyStats) {
-  await fs.writeFile(destinationPath, contents, { encoding: 'utf8', flag: 'wx' });
-  stats.copiedFileCount += 1;
-  stats.totalBytesCopied += new TextEncoder().encode(contents).length;
-}
-
-function buildShareableCopyReadme() {
-  return `Memory Vault Shareable Copy\n\nThis folder contains Memory Vault library data. To open it, install Memory Vault and choose Open an Existing Library.\n\nWhat's included:\n- memoryvault.db\n- Memory Vault Archive/\n- copy-info.json\n\nKeep this folder together so Memory Vault can recognize it as an existing Memory Vault Library.\n`;
-}
-
-
-async function createVaultCopy(copyType: VaultCopyType): Promise<VaultCopyResult> {
+async function chooseCopyDestination(event: IpcMainInvokeEvent, kind: 'backup' | 'shareable-copy') {
   const session = assertActiveLibrary();
-  const checkLibrary = () => { assertActiveLibrary(session); };
-  const { canceled, filePaths } = await dialog.showOpenDialog({
-    title: copyType === 'backup' ? 'Choose backup destination' : 'Choose shareable copy destination',
+  const selection = await dialog.showOpenDialog({
+    title: kind === 'backup' ? 'Choose backup destination' : 'Choose shareable copy destination',
     properties: ['openDirectory', 'createDirectory']
   });
+  if (selection.canceled || !selection.filePaths.length) return { success: false, canceled: true };
+  const result = await createVaultCopy(session, selection.filePaths[0], kind, transferProgress(event));
+  createdVaultOutputFolders.add(path.normalize(result.destinationPath));
+  return result;
+}
 
-  if (canceled || filePaths.length === 0) {
-    return { success: false, canceled: true };
+async function chooseBackupToRestore(event: IpcMainInvokeEvent) {
+  const source = await dialog.showOpenDialog({ title: 'Choose a verified backup folder', properties: ['openDirectory'] });
+  if (source.canceled || !source.filePaths.length) return { success: false, canceled: true };
+  const destination = await dialog.showOpenDialog({
+    title: 'Choose where to create the restored library',
+    properties: ['openDirectory', 'createDirectory']
+  });
+  if (destination.canceled || !destination.filePaths.length) return { success: false, canceled: true };
+  const result = await restoreBackup(source.filePaths[0], destination.filePaths[0],
+    [readSettings().activeLibraryPath], transferProgress(event));
+  createdVaultOutputFolders.add(path.normalize(result.destinationPath));
+  try {
+    openRestoredLibrary(result.destinationPath, result.libraryId, dbOperations.prepareDatabase);
+  } catch (error) {
+    console.error('Unable to activate verified restored library:', error);
+    throw new Error('The restored copy was verified but could not be opened. It is at ' + result.destinationPath);
   }
-
-  const destinationParent = await fs.realpath(filePaths[0]);
-  checkLibrary();
-  const paths = getVaultPaths(session.root);
-  if (isSameOrInside(paths.archivePath, destinationParent)) {
-    return { success: false, error: 'Choose a backup location outside the media archive.' };
-  }
-  const [databaseExists, archiveExists] = await Promise.all([
-    pathExists(paths.databasePath),
-    pathExists(paths.archivePath)
-  ]);
-
-  if (!databaseExists) {
-    return { success: false, error: 'The vault database file could not be found, so the copy was not created.' };
-  }
-
-  if (!archiveExists) {
-    return { success: false, error: 'The media archive folder could not be found, so the copy was not created.' };
-  }
-
-  const folderPrefix = copyType === 'backup' ? 'MemoryVault-Backup' : 'MemoryVault-Shareable-Copy';
-  const outputFolder = await resolveUniqueChildDirectory(destinationParent, `${folderPrefix}-${formatTimestampForFolder()}`);
-  const stats: CopyStats = { copiedFileCount: 0, totalBytesCopied: 0 };
-  const vaultStatistics = await dbOperations.getVaultStatistics();
-  const databaseSizeBytes = await getFileSize(paths.databasePath);
-  const archiveSizeBytes = await getDirectorySize(paths.archivePath);
-
-  checkLibrary();
-  await fs.mkdir(outputFolder);
-  await copyFileWithStats(paths.databasePath, path.join(outputFolder, paths.databaseFileName), stats, checkLibrary);
-  await copyDirectoryWithStats(paths.archivePath, path.join(outputFolder, paths.archiveFolderName), stats, checkLibrary);
-
-  const manifest = {
-    createdAt: new Date().toISOString(),
-    backupType: copyType === 'backup' ? 'backup' : 'shareable-copy',
-    sourceVaultPath: paths.vaultRoot,
-    databaseFileName: paths.databaseFileName,
-    databaseSizeBytes,
-    archiveFolderName: paths.archiveFolderName,
-    archiveSizeBytes,
-    mediaCount: vaultStatistics?.totals?.totalMemories ?? null,
-    appVersion: app.getVersion?.() || null
-  };
-
-  const manifestFileName = copyType === 'backup' ? 'backup-info.json' : 'copy-info.json';
-  checkLibrary();
-  await writeTextFileWithStats(path.join(outputFolder, manifestFileName), `${JSON.stringify(manifest, null, 2)}\n`, stats);
-
-  if (copyType === 'shareable-copy') {
-    checkLibrary();
-    await writeTextFileWithStats(path.join(outputFolder, 'README-Start-Here.txt'), buildShareableCopyReadme(), stats);
-  }
-
-  checkLibrary();
-  createdVaultOutputFolders.add(path.normalize(outputFolder));
-
-  return {
-    success: true,
-    destinationPath: outputFolder,
-    copiedFileCount: stats.copiedFileCount,
-    totalBytesCopied: stats.totalBytesCopied
-  };
+  return result;
 }
 
 async function buildVaultHealth() {
@@ -468,10 +367,13 @@ async function buildVaultHealth() {
 
 // Set up IPC handlers
 function setupIpcHandlers() {
+  const handleMutation = (channel: string, handler: Parameters<typeof ipcMain.handle>[1]) => {
+    ipcMain.handle(channel, (event, ...args) => runMutation(() => handler(event, ...args)));
+  };
 
   ipcMain.handle('get-library-status', async () => getLibraryStatus());
 
-  ipcMain.handle('choose-create-new-library', async () => {
+  handleMutation('choose-create-new-library', async () => {
     try {
       return await chooseCreateNewLibrary();
     } catch (error) {
@@ -480,7 +382,7 @@ function setupIpcHandlers() {
     }
   });
 
-  ipcMain.handle('choose-open-existing-library', async () => {
+  handleMutation('choose-open-existing-library', async () => {
     try {
       return await chooseOpenExistingLibrary();
     } catch (error) {
@@ -529,23 +431,26 @@ function setupIpcHandlers() {
     }
   });
 
-  ipcMain.handle('create-vault-backup', async () => {
-    try {
-      return await createVaultCopy('backup');
-    } catch (error) {
-      console.error('Error creating vault backup:', error);
-      return { success: false, error: error instanceof Error ? error.message : 'Unknown error' };
-    }
-  });
-
-  ipcMain.handle('create-vault-shareable-copy', async () => {
-    try {
-      return await createVaultCopy('shareable-copy');
-    } catch (error) {
-      console.error('Error creating vault shareable copy:', error);
-      return { success: false, error: error instanceof Error ? error.message : 'Unknown error' };
-    }
-  });
+  const handleTransfer = (channel: string, handler: (event: IpcMainInvokeEvent) => Promise<unknown>) => {
+    ipcMain.handle(channel, (event) => runTransfer(async () => {
+      try {
+        return await handler(event);
+      } catch (error) {
+        console.error('Vault transfer failed:', error);
+        const code = error instanceof Error && 'code' in error ? error.code : undefined;
+        if (code === 'ENOSPC') {
+          return { success: false, error: 'The destination drive ran out of space. Free space or choose another drive, then try again.' };
+        }
+        if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') {
+          return { success: false, error: 'Memory Vault could not access a file or folder. Check permissions and write protection, then try again.' };
+        }
+        return { success: false, error: error instanceof Error ? error.message : 'Unable to complete the library copy.' };
+      }
+    }));
+  };
+  handleTransfer('create-vault-backup', event => chooseCopyDestination(event, 'backup'));
+  handleTransfer('create-vault-shareable-copy', event => chooseCopyDestination(event, 'shareable-copy'));
+  handleTransfer('restore-vault-backup', chooseBackupToRestore);
 
   ipcMain.handle('open-vault-output-folder', async (_event, folderPath: string) => {
     try {
@@ -783,7 +688,7 @@ function setupIpcHandlers() {
   });
 
 
-  ipcMain.handle('update-collection-details', async (_event, payload: { id: number; name: string; description?: string }) => {
+  handleMutation('update-collection-details', async (_event, payload: { id: number; name: string; description?: string }) => {
     try {
       const collection = await dbOperations.updateCollectionDetails(payload.id, {
         name: payload.name,
@@ -796,7 +701,7 @@ function setupIpcHandlers() {
     }
   });
 
-  ipcMain.handle('delete-collection', async (_event, id: number) => {
+  handleMutation('delete-collection', async (_event, id: number) => {
     try {
       return await dbOperations.deleteCollectionIfEmpty(id);
     } catch (error) {
@@ -805,7 +710,7 @@ function setupIpcHandlers() {
     }
   });
 
-  ipcMain.handle('delete-media', async (_event, id: number) => {
+  handleMutation('delete-media', async (_event, id: number) => {
     try {
       const deleted = await dbOperations.deleteMedia(id);
       return { success: deleted };
@@ -825,7 +730,7 @@ function setupIpcHandlers() {
     }
   });
 
-  ipcMain.handle('add-memory-note', async (_event, mediaId: number, payload: { authorName?: string; content: string }) => {
+  handleMutation('add-memory-note', async (_event, mediaId: number, payload: { authorName?: string; content: string }) => {
     try {
       const note = await dbOperations.addMemoryNote(mediaId, payload);
       return { success: true, note };
@@ -835,7 +740,7 @@ function setupIpcHandlers() {
     }
   });
 
-  ipcMain.handle('update-media-details', async (_event, payload) => {
+  handleMutation('update-media-details', async (_event, payload) => {
     try {
       const updated = await dbOperations.updateMediaWithRelations(payload.id, {
         title: payload.title,
@@ -854,7 +759,7 @@ function setupIpcHandlers() {
     }
   });
 
-    ipcMain.handle('download-media-file', async (_event, payload: { filePath: string; defaultFileName?: string }) => {
+    handleMutation('download-media-file', async (_event, payload: { filePath: string; defaultFileName?: string }) => {
     try {
       const session = assertActiveLibrary();
       const absolutePath = resolveArchiveFilePath(payload.filePath);
@@ -882,6 +787,7 @@ function setupIpcHandlers() {
       if (isSameOrInside(session.root, destination) || existingDestination?.isSymbolicLink() || (existingDestination?.nlink ?? 0) > 1) {
         return { success: false, error: 'Save exported files outside your library to a regular file.' };
       }
+      assertOutsideLibrary(destinationParent);
       await fs.copyFile(absolutePath, destination);
       return { success: true };
     } catch (error) {
@@ -891,7 +797,7 @@ function setupIpcHandlers() {
   });
 
   // Save media handler
-  ipcMain.handle('save-media', async (_, data) => {
+  handleMutation('save-media', async (_, data) => {
     try {
       debugLog('Saving media:', data);
       

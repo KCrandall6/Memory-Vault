@@ -96,6 +96,8 @@ type MemoryNote = {
   created_at: string;
 };
 
+type VaultTransferProgress = { phase: string; filesCopied?: number };
+
 type VaultCopyResult = {
   success: boolean;
   destinationPath?: string;
@@ -149,6 +151,8 @@ interface ElectronAPI {
   getVaultHealth: () => Promise<VaultHealthSummary>;
   createVaultBackup: () => Promise<VaultCopyResult>;
   createVaultShareableCopy: () => Promise<VaultCopyResult>;
+  restoreVaultBackup: () => Promise<VaultCopyResult>;
+  onVaultTransferProgress: (listener: (progress: VaultTransferProgress) => void) => () => void;
   openVaultOutputFolder: (folderPath: string) => Promise<{ success: boolean; error?: string }>;
   onMainProcessMessage: (callback: (...args: unknown[]) => void) => void;
 }
@@ -198,6 +202,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getVaultHealth: () => ipcRenderer.invoke('get-vault-health'),
   createVaultBackup: () => ipcRenderer.invoke('create-vault-backup'),
   createVaultShareableCopy: () => ipcRenderer.invoke('create-vault-shareable-copy'),
+  restoreVaultBackup: () => ipcRenderer.invoke('restore-vault-backup'),
+  onVaultTransferProgress: (listener) => {
+    const receive = (_event: IpcRendererEvent, progress: VaultTransferProgress) => listener(progress);
+    ipcRenderer.on('vault-transfer-progress', receive);
+    return () => ipcRenderer.removeListener('vault-transfer-progress', receive);
+  },
   openVaultOutputFolder: (folderPath) => ipcRenderer.invoke('open-vault-output-folder', folderPath),
   onMainProcessMessage: (callback) => {
     ipcRenderer.on('main-process-message', (_event: IpcRendererEvent, ...args: unknown[]) => callback(...args));

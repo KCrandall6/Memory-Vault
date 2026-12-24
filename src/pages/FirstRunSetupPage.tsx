@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Alert, Button, Card, Spinner } from 'react-bootstrap';
 import './FirstRunSetupPage.css';
 
@@ -9,17 +9,22 @@ type FirstRunSetupPageProps = {
 };
 
 function FirstRunSetupPage({ onLibraryReady, reconnectRequired, lastKnownPath }: FirstRunSetupPageProps) {
-  const [busyAction, setBusyAction] = useState<'create' | 'open' | null>(null);
+  const [busyAction, setBusyAction] = useState<'create' | 'open' | 'restore' | null>(null);
+  const [progress, setProgress] = useState('');
+  useEffect(() => window.electronAPI.onVaultTransferProgress((update) => setProgress(update.phase)), []);
   const [error, setError] = useState<string | null>(null);
 
-  const chooseLibrary = async (action: 'create' | 'open') => {
+  const chooseLibrary = async (action: 'create' | 'open' | 'restore') => {
     setBusyAction(action);
     setError(null);
+    setProgress('');
 
     try {
       const result = action === 'create'
         ? await window.electronAPI.chooseCreateNewLibrary()
-        : await window.electronAPI.chooseOpenExistingLibrary();
+        : action === 'open'
+          ? await window.electronAPI.chooseOpenExistingLibrary()
+          : await window.electronAPI.restoreVaultBackup();
 
       if (result.canceled) return;
       if (!result.success) {
@@ -49,6 +54,7 @@ function FirstRunSetupPage({ onLibraryReady, reconnectRequired, lastKnownPath }:
           {reconnectRequired && lastKnownPath && <p>Last known location <code>{lastKnownPath}</code></p>}
 
           {error && <Alert variant="danger">{error}</Alert>}
+          {busyAction === 'restore' && <p role="status">{progress || 'Choose a backup and restore destination…'}</p>}
 
           <div className="first-run-setup__actions">
             {!reconnectRequired && <Button size="lg" onClick={() => chooseLibrary('create')} disabled={busyAction !== null}>
@@ -58,6 +64,9 @@ function FirstRunSetupPage({ onLibraryReady, reconnectRequired, lastKnownPath }:
             <Button size="lg" variant="outline-primary" onClick={() => chooseLibrary('open')} disabled={busyAction !== null}>
               {busyAction === 'open' ? <Spinner size="sm" /> : <i className="bi bi-folder2-open" />}
               {reconnectRequired ? 'Reconnect existing library' : 'Open an Existing Library'}
+            </Button>
+            <Button size="lg" variant="outline-primary" onClick={() => chooseLibrary('restore')} disabled={busyAction !== null}>
+              Restore from Backup
             </Button>
           </div>
 
