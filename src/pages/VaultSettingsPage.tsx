@@ -171,7 +171,7 @@ type VaultCopyResult = {
   error?: string;
 };
 
-type CopyOperationKind = 'backup' | 'shareable';
+type CopyOperationKind = 'backup' | 'shareable' | 'restore';
 
 type CopyOperationState = {
   status: 'idle' | 'creating' | 'complete' | 'failed';
@@ -240,8 +240,12 @@ function VaultSettingsPage() {
   const [showOrphanDetails, setShowOrphanDetails] = useState(false);
   const [copyOperations, setCopyOperations] = useState<Record<CopyOperationKind, CopyOperationState>>({
     backup: { status: 'idle' },
-    shareable: { status: 'idle' }
+    shareable: { status: 'idle' },
+    restore: { status: 'idle' }
   });
+
+  const [transferProgress, setTransferProgress] = useState<{ phase: string; filesCopied?: number } | null>(null);
+  useEffect(() => window.electronAPI.onVaultTransferProgress(setTransferProgress), []);
 
   const loadVaultHealth = async () => {
     setLoading(true);
@@ -281,9 +285,10 @@ function VaultSettingsPage() {
     }
   };
 
-  const isCopyOperationRunning = copyOperations.backup.status === 'creating' || copyOperations.shareable.status === 'creating';
+  const isCopyOperationRunning = Object.values(copyOperations).some(operation => operation.status === 'creating');
 
   const startCopyOperation = async (kind: CopyOperationKind) => {
+    setTransferProgress(null);
     setCopyOperations((current) => ({
       ...current,
       [kind]: { status: 'creating' }
@@ -292,7 +297,9 @@ function VaultSettingsPage() {
     try {
       const result = kind === 'backup'
         ? await window.electronAPI.createVaultBackup()
-        : await window.electronAPI.createVaultShareableCopy();
+        : kind === 'shareable'
+          ? await window.electronAPI.createVaultShareableCopy()
+          : await window.electronAPI.restoreVaultBackup();
 
       if (result.canceled) {
         setCopyOperations((current) => ({
@@ -303,19 +310,20 @@ function VaultSettingsPage() {
       }
 
       if (!result.success) {
-        throw new Error(result.error || (kind === 'backup' ? 'Backup failed. Please try again.' : 'Shareable copy failed. Please try again.'));
+        throw new Error(result.error || 'The library transfer failed. Please try again.');
       }
 
       setCopyOperations((current) => ({
         ...current,
         [kind]: { status: 'complete', result }
       }));
+      if (kind === 'restore') await loadVaultHealth();
     } catch (err) {
       setCopyOperations((current) => ({
         ...current,
         [kind]: {
           status: 'failed',
-          error: err instanceof Error ? err.message : (kind === 'backup' ? 'Backup failed. Please try again.' : 'Shareable copy failed. Please try again.')
+          error: err instanceof Error ? err.message : 'The library transfer failed. Please try again.'
         }
       }));
     }
@@ -523,12 +531,15 @@ function VaultSettingsPage() {
               <div className="vault-settings-card__header">
                 <div>
                   <p className="vault-settings-eyebrow">Library Management</p>
-                  <h2>Backup &amp; Copy</h2>
-                  <p className="vault-settings-muted">Create a safety backup of your Memory Vault Library or prepare a copy to share with family.</p>
+                  <h2>Backup, Restore &amp; Copy</h2>
+                  <p className="vault-settings-muted">Create a verified backup, restore a working library, or share an independent copy.</p>
                 </div>
                 <i className="bi bi-copy" />
               </div>
-              <p className="vault-settings-copy-note">Backups protect your Memory Vault Library. Shareable copies give another family member a copy they can open later as an existing library.</p>
+              {isCopyOperationRunning && <p className="vault-settings-copy-note" role="status">
+                {transferProgress?.phase ?? 'Choose a folder to continue…'}
+                {transferProgress?.filesCopied !== undefined && ' ' + transferProgress.filesCopied + ' media files copied.'}
+              </p>}
               <Row className="g-3">
                 <Col md={6}>
                   <div className="vault-settings-copy-action vault-settings-copy-action--backup">
@@ -558,7 +569,7 @@ function VaultSettingsPage() {
                     <div className="vault-settings-copy-action__icon"><i className="bi bi-people" /></div>
                     <div className="vault-settings-copy-action__body">
                       <h3>Create Shareable Copy</h3>
-                      <p>A shareable copy contains Memory Vault Library data so another family member can keep and open a copy of the memories.</p>
+                      <p>Share an independent library. This includes the archived media, metadata, and notes.</p>
                       <Button variant="outline-primary" disabled={isCopyOperationRunning} onClick={() => startCopyOperation('shareable')}>
                         {copyOperations.shareable.status === 'creating' ? 'Creating copy…' : 'Create Shareable Copy'}
                       </Button>
@@ -574,6 +585,21 @@ function VaultSettingsPage() {
                     {copyOperations.shareable.status === 'failed' && (
                       <Alert variant="danger" className="vault-settings-copy-result">{copyOperations.shareable.error}</Alert>
                     )}
+                  </div>
+                </Col>
+                <Col md={6}>
+                  <div className="vault-settings-copy-action">
+                    <div className="vault-settings-copy-action__body">
+                      <h3>Restore from Backup</h3>
+                      <p>Verify a backup, create a separate library, and switch to it.</p>
+                      <Button variant="outline-primary" disabled={isCopyOperationRunning} onClick={() => startCopyOperation('restore')}>
+                        Restore and Open
+                      </Button>
+                    </div>
+                    {copyOperations.restore.status === 'failed' && <Alert variant="danger">{copyOperations.restore.error}</Alert>}
+                    {copyOperations.restore.status === 'complete' && <Alert variant="success">
+                      Opened restored library <code>{copyOperations.restore.result?.destinationPath}</code>
+                    </Alert>}
                   </div>
                 </Col>
               </Row>

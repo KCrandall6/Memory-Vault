@@ -23,6 +23,8 @@ declare module './storage-root.cjs' {
     writeSettings: (settings: Settings) => void;
     createLibrary: (parent: string, prepare: PrepareDatabase) => string;
     openLibrary: (folder: string, prepare: PrepareDatabase) => string;
+    openRestoredLibrary: (folder: string, id: string, prepare: PrepareDatabase) => string;
+    assertOutsideLibrary: (folder: string) => void;
     resumeLibrary: (prepare: PrepareDatabase) => void;
     getLibraryStatus: () => LibraryStatus;
     assertActiveLibrary: (expected?: LibrarySession) => LibrarySession;

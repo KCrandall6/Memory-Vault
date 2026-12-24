@@ -89,6 +89,8 @@ type MemoryNote = {
   created_at: string;
 };
 
+type VaultTransferProgress = { phase: string; filesCopied?: number };
+
 type VaultCopyResult = {
   success: boolean;
   destinationPath?: string;
@@ -142,6 +144,8 @@ interface ElectronAPI {
   getVaultHealth: () => Promise<VaultHealthSummary>;
   createVaultBackup: () => Promise<VaultCopyResult>;
   createVaultShareableCopy: () => Promise<VaultCopyResult>;
+  restoreVaultBackup: () => Promise<VaultCopyResult>;
+  onVaultTransferProgress: (listener: (progress: VaultTransferProgress) => void) => () => void;
   openVaultOutputFolder: (folderPath: string) => Promise<{ success: boolean; error?: string }>;
   getFilePreview?: (filePath: string) => Promise<{ dataUrl: string; mimeType: string } | null>;
 }

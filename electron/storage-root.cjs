@@ -9,6 +9,9 @@ const LIBRARY_FOLDER_NAME = 'Memory Vault Library';
 const ARCHIVE_FOLDER_NAME = 'Memory Vault Archive';
 const DATABASE_FILENAME = 'memoryvault.db';
 const SETTINGS_FILENAME = 'memory-vault-settings.json';
+const BACKUP_MANIFEST = 'backup-info.json';
+const INCOMPLETE_PREFIX = '.memory-vault-incomplete-';
+const INCOMPLETE_MARKER = '.memory-vault-incomplete';
 const UNAVAILABLE = 'Your expected Memory Vault Library is unavailable or has changed. Reconnect it before continuing.';
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 let active = null;
@@ -170,8 +173,18 @@ function existingLibraryRoot(selectedPath) {
   return child;
 }
 
+function assertOpenableFolder(root) {
+  if (path.basename(root).toLowerCase().startsWith(INCOMPLETE_PREFIX) || existsEntry(path.join(root, INCOMPLETE_MARKER))) {
+    throw new Error('This copy is incomplete. Choose a completed library or backup.');
+  }
+  if (existsEntry(path.join(root, BACKUP_MANIFEST))) {
+    throw new Error('Use Restore from Backup to create a separate working library.');
+  }
+}
+
 function assertOutsideLibrary(parent) {
   for (let current = parent; ; current = path.dirname(current)) {
+    assertOpenableFolder(current);
     const { archivePath, databasePath } = libraryPaths(current);
     if (existsEntry(archivePath) || existsEntry(databasePath)) {
       throw new Error('Choose a location outside any existing Memory Vault Library.');
@@ -207,6 +220,7 @@ function assertActiveLibrary(expectedSession = active) {
 }
 
 function activateLibrary(root, prepareDatabase, { create = false, expectedId = null, save = true } = {}) {
+  assertOpenableFolder(root);
   const paths = libraryPaths(root);
   const initialFingerprint = fingerprint(paths);
   const originalId = create ? null : probeDatabase(paths, true);
@@ -266,6 +280,11 @@ function openLibrary(selectedPath, prepareDatabase) {
   return activateLibrary(existingLibraryRoot(selectedPath), prepareDatabase, { expectedId: id });
 }
 
+function openRestoredLibrary(folder, id, prepareDatabase) {
+  if (!UUID.test(id)) throw new Error('The restored library identity is missing.');
+  return activateLibrary(nativeRoot(folder), prepareDatabase, { expectedId: id });
+}
+
 function resumeLibrary(prepareDatabase) {
   const { id, libraryPath } = readSelection();
   // A path-only legacy setting cannot tell us which drive is present.
@@ -314,11 +333,19 @@ module.exports = {
   ARCHIVE_FOLDER_NAME,
   DATABASE_FILENAME,
   SETTINGS_FILENAME,
+  BACKUP_MANIFEST,
+  INCOMPLETE_PREFIX,
+  INCOMPLETE_MARKER,
+  assertOutsideLibrary,
+  existsEntry,
+  databaseId,
+  probeDatabase,
   getSettingsPath,
   readSettings,
   writeSettings,
   createLibrary,
   openLibrary,
+  openRestoredLibrary,
   resumeLibrary,
   getLibraryStatus,
   assertActiveLibrary,

@@ -35,6 +35,6 @@ Use a test VM or disposable Windows user profile, two spare USB drives, and samp
 ## Remaining limits
 
 - Drive checks occur immediately before filesystem and database operations. Windows or the device can still fail after the check during an in-flight OS write. SQLite recovery and the filesystem determine the final results. An interrupted import can leave a partial or unindexed file, and an interrupted backup can leave an incomplete destination. Verified backup/restore and atomic import are separate work.
-- Byte-for-byte copies and backups retain their source UUID and represent the same logical library. Reconnect cannot distinguish a cloned copy from its source across sessions. Avoid treating those copies as independently writable libraries, and avoid concurrent access from two app processes.
+- Byte-for-byte clones retain their source UUID. Use [Backup and restore](BACKUP-RESTORE.md) to create a restored library or shareable copy with a fresh identity. Avoid concurrent access from two app processes.
 - Existing absolute media paths still use their old drive mappings. The library can reconnect while those individual legacy files need to be located separately.
 - Unreadable or malformed app settings fail closed. Recover the settings from a known-good copy or use a separate profile to explicitly open the known-good library.

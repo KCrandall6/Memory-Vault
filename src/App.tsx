@@ -59,7 +59,7 @@ function App() {
   return (
     // Electron loads the packaged renderer from file://, so hash routing keeps
     // React Router from treating the app.asar index.html path as an app route.
-    <HashRouter>
+    <HashRouter key={libraryStatus.activeLibraryPath}>
       <Routes>
         <Route path="/" element={<Layout />}>
           <Route index element={<HomePage />} />
