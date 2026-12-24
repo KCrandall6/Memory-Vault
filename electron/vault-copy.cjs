@@ -23,15 +23,14 @@ function fileStamp(location) {
 }
 
 function directDirectory(location) {
-  const canonical = fs.realpathSync.native(location);
-  if (path.relative(path.resolve(location), canonical) !== '') {
-    throw new Error('Select the actual folder rather than a link or junction.');
-  }
-  for (let folder = canonical; ; folder = path.dirname(folder)) {
+  const selected = path.resolve(location);
+  // Inspect the selected path before resolving it so a junction cannot hide
+  // its type. Realpath may also expand ordinary Windows 8.3 names.
+  for (let folder = selected; ; folder = path.dirname(folder)) {
     directoryStamp(folder);
     if (folder === path.dirname(folder)) break;
   }
-  return canonical;
+  return fs.realpathSync.native(selected);
 }
 
 function checkedDirectory(location, check) {

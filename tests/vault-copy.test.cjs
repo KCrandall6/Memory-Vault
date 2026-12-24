@@ -28,7 +28,7 @@ const makeDirectory = name => {
 };
 function fixture(name, fn) {
   test(name, async () => {
-    workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'mv-verified-copy-'));
+    workspace = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'mv-verified-copy-')));
     try {
       await fn();
     } finally {
@@ -193,7 +193,7 @@ fixture('backup and restore reject nested destinations and Windows junction alia
   if (process.platform === 'win32') {
     const alias = path.join(workspace, 'archive-junction');
     fs.symlinkSync(session.archivePath, alias, 'junction');
-    await assert.rejects(backup(session, alias), /link or junction/);
+    await assert.rejects(backup(session, alias), /links or junctions/);
     const other = path.join(session.archivePath, 'link');
     fs.symlinkSync(recovery, other, 'junction');
     await assert.rejects(backup(session, output), /link or unsupported/);
