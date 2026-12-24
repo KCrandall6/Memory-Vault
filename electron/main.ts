@@ -15,7 +15,7 @@ import dbOperations from './database.cjs';
 
 
 // Import file handler as ES module
-import { processMediaFile } from './file-handler.js';
+import { saveMedia, listMediaImports, discardImport } from './media-import.cjs';
 import { createVaultCopy, restoreBackup, type VaultTransferProgress } from './vault-copy.cjs';
 import { runTransfer, runMutation } from './library-operations.cjs';
 import { setupUpdater, scheduleAutomaticUpdateCheck } from './updater.js';
@@ -796,91 +796,31 @@ function setupIpcHandlers() {
     }
   });
 
-  // Save media handler
-  handleMutation('save-media', async (_, data) => {
+  const importResult = async (operation: () => Promise<unknown>) => {
     try {
-      debugLog('Saving media:', data);
-      
-      const session = assertActiveLibrary();
-      const processedFile = await processMediaFile(data.filePath, path.basename(data.filePath));
-      assertActiveLibrary(session);
-      
-      // Prepare media data for database
-      const mediaData: {
-        file_name: string;
-        file_path: string;
-        thumbnail_path: string | null;
-        title: string;
-        description: string;
-        media_type_id: number;
-        source_type_id: number | null;
-        capture_date: string | null;
-        location: string | null;
-        collection_id: number | null;
-      } = {
-        file_name: processedFile.fileName,
-        file_path: processedFile.relativePath,
-        thumbnail_path: null,
-        title: data.metadata.title,
-        description: data.metadata.description,
-        media_type_id: parseInt(data.metadata.mediaTypeId),
-        source_type_id: data.metadata.sourceTypeId ? parseInt(data.metadata.sourceTypeId) : null,
-        capture_date: data.metadata.captureDate || null,
-        location: data.metadata.location || null,
-        collection_id: null // Will be set below
-      };
-      
-      // Process collection
-      if (data.metadata.collection) {
-        const collection = data.metadata.collection;
-        // If collection has negative ID, it's a new collection
-        const collectionId = collection.id < 0 
-          ? await dbOperations.addCollection(collection.name, collection.description || '')
-          : collection.id;
-        
-        mediaData.collection_id = collectionId;
-      } else if (data.metadata.collectionId) {
-        mediaData.collection_id = parseInt(data.metadata.collectionId);
-      }
-      
-      // Save media record to database
-      const mediaId = await dbOperations.addMedia(mediaData);
-      debugLog(`Media saved with ID: ${mediaId}`);
-      
-      // Process tags
-      if (data.metadata.tags && data.metadata.tags.length > 0) {
-        for (const tag of data.metadata.tags) {
-          // If tag has negative ID, it's a new tag
-          const tagId = tag.id < 0 
-            ? await dbOperations.addTag(tag.name)
-            : tag.id;
-          
-          await dbOperations.linkTagToMedia(mediaId, tagId);
-        }
-      }
-      
-      // Process people
-      if (data.metadata.people && data.metadata.people.length > 0) {
-        for (const person of data.metadata.people) {
-          if (!person?.name) continue;
-
-          const resolvedId = typeof person.id !== 'number' || person.id < 0
-            ? await dbOperations.addPerson(person.name)
-            : Number(person.id);
-
-          await dbOperations.linkPersonToMedia(mediaId, resolvedId);
-        }
-      }
-      
-      return { success: true, mediaId };
+      return await operation();
     } catch (error) {
-      console.error('Error saving media:', error);
-      return { 
-        success: false, 
-        error: error instanceof Error ? error.message : 'Unknown error occurred' 
-      };
+      console.error('Media import failed:', error);
+      const code = error instanceof Error && 'code' in error ? error.code : undefined;
+      if (code === 'ENOSPC' || code === 'SQLITE_FULL') {
+        return { success: false, error: 'The library drive ran out of space. Free up space, then retry this file.' };
+      }
+      if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS' || code === 'SQLITE_READONLY') {
+        return { success: false, error: 'Memory Vault could not access the file or library. Check permissions and write protection, then retry.' };
+      }
+      if (code === 'ENOENT') {
+        return { success: false, error: 'An import file or folder is missing. Reconnect the drive or restore the source file before retrying.' };
+      }
+      if (typeof code === 'string' && code.startsWith('SQLITE_CONSTRAINT')) {
+        return { success: false, error: 'The memory details could not be saved. Discard this pending import and enter the details again.' };
+      }
+      return { success: false, error: error instanceof Error ? error.message : 'Unable to complete this import.' };
     }
-  });
+  };
+  handleMutation('save-media', (_, data) => importResult(() => saveMedia(data)));
+  handleMutation('retry-media-import', (_, operationId: string) => importResult(() => saveMedia({ operationId })));
+  handleMutation('discard-media-import', (_, operationId: string) => importResult(() => discardImport(operationId)));
+  ipcMain.handle('list-media-imports', () => listMediaImports());
 }
 
 // Window management

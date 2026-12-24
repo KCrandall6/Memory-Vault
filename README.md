@@ -45,3 +45,5 @@ On macOS a `.dmg` is produced, and on Linux an `.AppImage` is produced under the
 Memory Vault stores the database (`memoryvault.db`) and archive (`Memory Vault Archive`) in the library folder you select. App settings remember the library ID and its last known path. See [Library identity and reconnection](docs/LIBRARY-RECONNECTION.md) for legacy libraries, Windows acceptance tests, and the regression suite.
 
 For verified backups, recovery, and Windows acceptance steps, see [Backup and restore](docs/BACKUP-RESTORE.md).
+
+For retry behavior and Windows acceptance steps, see [Recoverable media imports](docs/MEDIA-IMPORT-RECOVERY.md).

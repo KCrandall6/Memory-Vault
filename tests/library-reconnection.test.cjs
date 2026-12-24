@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 const Database = require('better-sqlite3');
+const { randomUUID } = require('node:crypto');
 
 let temporaryRoot;
 const projectRoot = path.join(__dirname, '..');
@@ -208,10 +209,10 @@ fixture('blocks database and import mutations after archive loss during a sessio
   const offlineArchive = path.join(temporaryRoot, 'removed archive');
   const before = fs.readFileSync(database(root));
   fs.renameSync(archive(root), offlineArchive);
-  const { processMediaFile } = await import('../electron/file-handler.js');
+  const { saveMedia } = require('../electron/media-import.cjs');
 
   assert.throws(() => operations.addCollection('Blocked'), /unavailable/);
-  await assert.rejects(processMediaFile(__filename, 'blocked.jpg'), /unavailable/);
+  await assert.rejects(saveMedia({ operationId: randomUUID(), filePath: __filename, metadata: { mediaTypeId: 1 } }), /unavailable/);
   assert.equal(fs.existsSync(archive(root)), false);
   assert.deepEqual(fs.readFileSync(database(root)), before);
   assert.equal(storage.getLibraryStatus().reconnectRequired, true);
@@ -219,20 +220,21 @@ fixture('blocks database and import mutations after archive loss during a sessio
   open(root);
   assert.throws(() => storage.assertActiveLibrary(session), /unavailable/);
   assert.ok(operations.addCollection('Allowed after reconnect'));
-  const processed = await processMediaFile(__filename, 'allowed.jpg');
-  assert.ok(fs.existsSync(processed.filePath));
+  const processed = await saveMedia({ operationId: randomUUID(), filePath: __filename, metadata: { mediaTypeId: 1 } });
+  assert.equal(processed.success, true);
+  assert.equal(fs.readdirSync(archive(root)).length, 1);
 });
 
 fixture('interrupting an import prevents its continuation after reconnection', async () => {
   const root = create(directory('active drive'));
-  const { processMediaFile } = await import('../electron/file-handler.js');
+  const { saveMedia } = require('../electron/media-import.cjs');
   const originalCopyFile = fsp.copyFile;
   fsp.copyFile = async () => {
     storage.closeLibrary();
     open(root);
   };
   try {
-    await assert.rejects(processMediaFile(__filename, 'interrupted.jpg'), /unavailable/);
+    await assert.rejects(saveMedia({ operationId: randomUUID(), filePath: __filename, metadata: { mediaTypeId: 1 } }), /unavailable/);
     assert.deepEqual(fs.readdirSync(archive(root)), []);
   } finally {
     fsp.copyFile = originalCopyFile;
