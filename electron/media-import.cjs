@@ -57,7 +57,7 @@ function pathsFor(session, row, create = false) {
   const directory = path.join(session.root, STAGING_DIRECTORY);
   if (create && !storage.existsEntry(directory)) fs.mkdirSync(directory);
   if (storage.existsEntry(directory) &&
-      (!fs.lstatSync(directory).isDirectory() || path.relative(directory, fs.realpathSync.native(directory)) !== '')) {
+      (!fs.lstatSync(directory).isDirectory() || path.relative(directory, storage.normalizeWindowsPath(fs.realpathSync.native(directory))) !== '')) {
     throw new Error('The import staging folder must be a regular folder without links or junctions.');
   }
   return {

@@ -2,7 +2,9 @@
 /// <reference path="./storage-root.d.ts" />
 // electron/main.ts - cleaned version
 import { app, BrowserWindow, ipcMain, dialog, shell, type IpcMainInvokeEvent } from 'electron';
-import { fileURLToPath } from 'url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { mkdirSync, realpathSync, statSync } from 'node:fs';
+import { sameDocument, isTrustedSender, isInside, validId, safePayload } from './renderer-security.cjs';
 import path from 'path';
 import fs from 'fs/promises';
 // @ts-expect-error - CommonJS helper declaration is not resolved by bundler mode
@@ -35,6 +37,7 @@ const {
   closeLibrary,
   getLibraryStatus: getStorageStatus,
   isSameOrInside,
+  normalizeWindowsPath,
   resolveArchiveFilePath,
   resolveStorageRoot
 } = storageRoot;
@@ -45,7 +48,7 @@ const currentDir = path.dirname(fileURLToPath(currentFilePath));
 
 // Set up app paths
 process.env.APP_ROOT = path.join(currentDir, '..');
-export const VITE_DEV_SERVER_URL = process.env['VITE_DEV_SERVER_URL'];
+export const VITE_DEV_SERVER_URL = app.isPackaged ? undefined : process.env['VITE_DEV_SERVER_URL'];
 export const MAIN_DIST = path.join(process.env.APP_ROOT, 'dist-electron');
 export const RENDERER_DIST = path.join(process.env.APP_ROOT, 'dist');
 process.env.VITE_PUBLIC = VITE_DEV_SERVER_URL ? path.join(process.env.APP_ROOT, 'public') : RENDERER_DIST;
@@ -57,18 +60,53 @@ function debugLog(...args: unknown[]) {
 }
 
 
-function resolvePreviewFilePath(filePathOrUrl: string): string | null {
-  if (!filePathOrUrl) return null;
+const rendererUrl = VITE_DEV_SERVER_URL ?? pathToFileURL(path.join(RENDERER_DIST, 'index.html')).href;
+const selectedMedia = new Set<string>();
 
-  if (filePathOrUrl.startsWith('file://')) {
-    return fileURLToPath(filePathOrUrl);
+function requireTrustedRenderer(event: IpcMainInvokeEvent) {
+  if (!isTrustedSender(event, win?.webContents, rendererUrl)) {
+    throw new Error('This request came from an unrecognized window.');
   }
+}
 
-  if (/^(data|blob|https?):/i.test(filePathOrUrl)) {
-    return null;
+function authorizedMediaPath(request: string, allowSelection = false): string | null {
+  const session = assertActiveLibrary();
+  const input = request.startsWith('file:') ? fileURLToPath(request) : request;
+  if (allowSelection && path.isAbsolute(input)) {
+    const selected = normalizeWindowsPath(realpathSync.native(input));
+    if (selectedMedia.has(selected) && statSync(selected).isFile()) return selected;
   }
+  const candidate = resolveArchiveFilePath(input);
+  if (!candidate) return null;
+  const actual = normalizeWindowsPath(realpathSync.native(candidate));
+  return isInside(session.archivePath, actual) && statSync(actual).isFile() ? actual : null;
+}
 
-  return resolveArchiveFilePath(filePathOrUrl) || filePathOrUrl;
+function configureRenderer(window: BrowserWindow) {
+  const contents = window.webContents;
+  const browserSession = contents.session;
+  browserSession.setPermissionRequestHandler((_contents, permission, answer) => {
+    debugLog('Denied renderer permission:', permission);
+    answer(false);
+  });
+  browserSession.setPermissionCheckHandler(() => false);
+  contents.on('will-navigate', (event, target) => {
+    if (!sameDocument(target, rendererUrl)) event.preventDefault();
+  });
+  contents.on('will-redirect', (event, target) => {
+    if (!sameDocument(target, rendererUrl)) event.preventDefault();
+  });
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  contents.on('will-attach-webview', event => event.preventDefault());
+  browserSession.webRequest.onBeforeRequest({ urls: ['file:///*'] }, (request, response) => {
+    try {
+      const mediaPath = fileURLToPath(request.url);
+      if (isInside(RENDERER_DIST, mediaPath)) return response({ cancel: false });
+      response({ cancel: !authorizedMediaPath(mediaPath) });
+    } catch {
+      response({ cancel: true });
+    }
+  });
 }
 
 function getMimeType(filePath: string) {
@@ -367,11 +405,18 @@ async function buildVaultHealth() {
 
 // Set up IPC handlers
 function setupIpcHandlers() {
+  const handle = (channel: string, handler: Parameters<typeof ipcMain.handle>[1]) => {
+    ipcMain.handle(channel, (event, ...args) => {
+      requireTrustedRenderer(event);
+      if (!safePayload(args)) throw new Error("Invalid Memory Vault request.");
+      return handler(event, ...args);
+    });
+  };
   const handleMutation = (channel: string, handler: Parameters<typeof ipcMain.handle>[1]) => {
-    ipcMain.handle(channel, (event, ...args) => runMutation(() => handler(event, ...args)));
+    handle(channel, (event, ...args) => runMutation(() => handler(event, ...args)));
   };
 
-  ipcMain.handle('get-library-status', async () => getLibraryStatus());
+  handle('get-library-status', async () => getLibraryStatus());
 
   handleMutation('choose-create-new-library', async () => {
     try {
@@ -391,9 +436,9 @@ function setupIpcHandlers() {
     }
   });
 
-  ipcMain.handle('get-library-paths', async () => getVaultPaths());
+  handle('get-library-paths', async () => getVaultPaths());
 
-  ipcMain.handle('get-vault-settings', async () => {
+  handle('get-vault-settings', async () => {
     try {
       return getVaultPaths();
     } catch (error) {
@@ -402,7 +447,7 @@ function setupIpcHandlers() {
     }
   });
 
-  ipcMain.handle('open-vault-folder', async () => {
+  handle('open-vault-folder', async () => {
     try {
       const result = await shell.openPath(getVaultPaths().vaultRoot);
       return { success: result.length === 0, error: result || undefined };
@@ -412,7 +457,7 @@ function setupIpcHandlers() {
     }
   });
 
-  ipcMain.handle('open-archive-folder', async () => {
+  handle('open-archive-folder', async () => {
     try {
       const result = await shell.openPath(getVaultPaths().archivePath);
       return { success: result.length === 0, error: result || undefined };
@@ -422,7 +467,7 @@ function setupIpcHandlers() {
     }
   });
 
-  ipcMain.handle('get-vault-health', async () => {
+  handle('get-vault-health', async () => {
     try {
       return await buildVaultHealth();
     } catch (error) {
@@ -432,7 +477,7 @@ function setupIpcHandlers() {
   });
 
   const handleTransfer = (channel: string, handler: (event: IpcMainInvokeEvent) => Promise<unknown>) => {
-    ipcMain.handle(channel, (event) => runTransfer(async () => {
+    handle(channel, (event) => runTransfer(async () => {
       try {
         return await handler(event);
       } catch (error) {
@@ -452,7 +497,7 @@ function setupIpcHandlers() {
   handleTransfer('create-vault-shareable-copy', event => chooseCopyDestination(event, 'shareable-copy'));
   handleTransfer('restore-vault-backup', chooseBackupToRestore);
 
-  ipcMain.handle('open-vault-output-folder', async (_event, folderPath: string) => {
+  handle('open-vault-output-folder', async (_event, folderPath: string) => {
     try {
       const normalizedFolderPath = path.normalize(folderPath || '');
       if (!createdVaultOutputFolders.has(normalizedFolderPath)) {
@@ -468,12 +513,12 @@ function setupIpcHandlers() {
   });
 
   // File selection handler
-  ipcMain.handle('select-files', async () => {
+  handle('select-files', async () => {
     debugLog('Showing file dialog...');
     const { canceled, filePaths } = await dialog.showOpenDialog({
       properties: ['openFile', 'multiSelections'],
       filters: [
-        { name: 'Media Files', extensions: ['jpg', 'jpeg', 'png', 'gif', 'mp4', 'pdf', 'doc', 'docx'] }
+        { name: 'Media Files', extensions: ['jpg', 'jpeg', 'png', 'gif', 'webp', 'mp4', 'mp3', 'wav', 'pdf', 'doc', 'docx'] }
       ]
     });
     
@@ -483,7 +528,10 @@ function setupIpcHandlers() {
     
     // Return basic file info
     return Promise.all(filePaths.map(async (filePath) => {
-      const stats = await fs.stat(filePath);
+      const actual = await fs.realpath(filePath);
+      const stats = await fs.stat(actual);
+      if (!stats.isFile()) throw new Error("Select a regular media file.");
+      selectedMedia.add(normalizeWindowsPath(realpathSync.native(actual)));
       return {
         path: filePath,
         name: path.basename(filePath),
@@ -495,10 +543,11 @@ function setupIpcHandlers() {
   });
   
   // File preview handler
-  ipcMain.handle('get-file-preview', async (_, filePathOrUrl: string) => {
+  handle('get-file-preview', async (_, filePathOrUrl: string) => {
     try {
       assertActiveLibrary();
-      const previewPath = resolvePreviewFilePath(filePathOrUrl);
+      if (typeof filePathOrUrl !== 'string') return null;
+      const previewPath = authorizedMediaPath(filePathOrUrl, true);
       if (!previewPath) {
         return null;
       }
@@ -521,7 +570,7 @@ function setupIpcHandlers() {
   });
   
   // Database query handlers
-  ipcMain.handle('get-media-types', async () => {
+  handle('get-media-types', async () => {
     try {
       const types = await dbOperations.getMediaTypes();
       debugLog('Media types from database:', types);
@@ -542,7 +591,7 @@ function setupIpcHandlers() {
     }
   });
   
-  ipcMain.handle('get-collections', async () => {
+  handle('get-collections', async () => {
     try {
       return await dbOperations.getCollections();
     } catch (error) {
@@ -555,7 +604,7 @@ function setupIpcHandlers() {
     }
   });
   
-  ipcMain.handle('get-tags', async () => {
+  handle('get-tags', async () => {
     try {
       return await dbOperations.getTags();
     } catch (error) {
@@ -568,7 +617,7 @@ function setupIpcHandlers() {
     }
   });
   
-  ipcMain.handle('get-people', async () => {
+  handle('get-people', async () => {
     try {
       return await dbOperations.getPeople();
     } catch (error) {
@@ -581,7 +630,7 @@ function setupIpcHandlers() {
     }
   });
   
-    ipcMain.handle('search-media', async (_event, criteria) => {
+    handle('search-media', async (_event, criteria) => {
     try {
       return await dbOperations.searchMedia(criteria);
     } catch (error) {
@@ -590,8 +639,9 @@ function setupIpcHandlers() {
     }
   });
 
-  ipcMain.handle('get-media-details', async (_event, id: number) => {
+  handle('get-media-details', async (_event, id: number) => {
     try {
+      if (!validId(id)) throw new Error('Invalid memory ID.');
       return await dbOperations.getMediaDetails(id);
     } catch (error) {
       console.error('Error fetching media details:', error);
@@ -599,7 +649,7 @@ function setupIpcHandlers() {
     }
   });
 
-  ipcMain.handle('get-dashboard-summary', async () => {
+  handle('get-dashboard-summary', async () => {
     try {
       return await dbOperations.getDashboardSummary();
     } catch (error) {
@@ -615,7 +665,7 @@ function setupIpcHandlers() {
   });
 
 
-  ipcMain.handle('get-collection-summaries', async () => {
+  handle('get-collection-summaries', async () => {
     try {
       return await dbOperations.getCollectionSummaries();
     } catch (error) {
@@ -624,8 +674,9 @@ function setupIpcHandlers() {
     }
   });
 
-  ipcMain.handle('get-collection-media', async (_event, collectionId: number | string) => {
+  handle('get-collection-media', async (_event, collectionId: number | string) => {
     try {
+      if (collectionId !== 'ungrouped' && !validId(collectionId)) throw new Error('Invalid collection ID.');
       return await dbOperations.getCollectionMedia(collectionId);
     } catch (error) {
       console.error('Error getting collection media:', error);
@@ -633,7 +684,7 @@ function setupIpcHandlers() {
     }
   });
 
-  ipcMain.handle('get-people-summaries', async () => {
+  handle('get-people-summaries', async () => {
     try {
       return await dbOperations.getPeopleSummaries();
     } catch (error) {
@@ -642,8 +693,9 @@ function setupIpcHandlers() {
     }
   });
 
-  ipcMain.handle('get-person-media', async (_event, personId: number) => {
+  handle('get-person-media', async (_event, personId: number) => {
     try {
+      if (!validId(personId)) throw new Error('Invalid person ID.');
       return await dbOperations.getPersonMedia(personId);
     } catch (error) {
       console.error('Error getting person media:', error);
@@ -651,7 +703,7 @@ function setupIpcHandlers() {
     }
   });
 
-  ipcMain.handle('get-tag-summaries', async () => {
+  handle('get-tag-summaries', async () => {
     try {
       return await dbOperations.getTagSummaries();
     } catch (error) {
@@ -660,8 +712,9 @@ function setupIpcHandlers() {
     }
   });
 
-  ipcMain.handle('get-tag-media', async (_event, tagId: number) => {
+  handle('get-tag-media', async (_event, tagId: number) => {
     try {
+      if (!validId(tagId)) throw new Error('Invalid tag ID.');
       return await dbOperations.getTagMedia(tagId);
     } catch (error) {
       console.error('Error getting tag media:', error);
@@ -669,7 +722,7 @@ function setupIpcHandlers() {
     }
   });
 
-  ipcMain.handle('get-date-summaries', async () => {
+  handle('get-date-summaries', async () => {
     try {
       return await dbOperations.getDateSummaries();
     } catch (error) {
@@ -678,7 +731,7 @@ function setupIpcHandlers() {
     }
   });
 
-  ipcMain.handle('get-date-media', async (_event, year: string) => {
+  handle('get-date-media', async (_event, year: string) => {
     try {
       return await dbOperations.getDateMedia(year);
     } catch (error) {
@@ -690,6 +743,7 @@ function setupIpcHandlers() {
 
   handleMutation('update-collection-details', async (_event, payload: { id: number; name: string; description?: string }) => {
     try {
+      if (!validId(payload?.id) || typeof payload?.name !== 'string') throw new Error('Invalid collection details.');
       const collection = await dbOperations.updateCollectionDetails(payload.id, {
         name: payload.name,
         description: payload.description || ''
@@ -703,6 +757,7 @@ function setupIpcHandlers() {
 
   handleMutation('delete-collection', async (_event, id: number) => {
     try {
+      if (!validId(id)) throw new Error('Invalid collection ID.');
       return await dbOperations.deleteCollectionIfEmpty(id);
     } catch (error) {
       console.error('Error deleting collection:', error);
@@ -712,6 +767,7 @@ function setupIpcHandlers() {
 
   handleMutation('delete-media', async (_event, id: number) => {
     try {
+      if (!validId(id)) throw new Error('Invalid memory ID.');
       const deleted = await dbOperations.deleteMedia(id);
       return { success: deleted };
     } catch (error) {
@@ -721,8 +777,9 @@ function setupIpcHandlers() {
   });
 
 
-  ipcMain.handle('get-memory-notes', async (_event, mediaId: number) => {
+  handle('get-memory-notes', async (_event, mediaId: number) => {
     try {
+      if (!validId(mediaId)) throw new Error('Invalid memory ID.');
       return await dbOperations.getMemoryNotes(mediaId);
     } catch (error) {
       console.error('Error getting memory notes:', error);
@@ -732,6 +789,7 @@ function setupIpcHandlers() {
 
   handleMutation('add-memory-note', async (_event, mediaId: number, payload: { authorName?: string; content: string }) => {
     try {
+      if (!validId(mediaId) || typeof payload?.content !== 'string') throw new Error('Invalid memory note.');
       const note = await dbOperations.addMemoryNote(mediaId, payload);
       return { success: true, note };
     } catch (error) {
@@ -742,6 +800,7 @@ function setupIpcHandlers() {
 
   handleMutation('update-media-details', async (_event, payload) => {
     try {
+      if (!validId(payload?.id)) throw new Error('Invalid memory ID.');
       const updated = await dbOperations.updateMediaWithRelations(payload.id, {
         title: payload.title,
         description: payload.description,
@@ -762,7 +821,8 @@ function setupIpcHandlers() {
     handleMutation('download-media-file', async (_event, payload: { filePath: string; defaultFileName?: string }) => {
     try {
       const session = assertActiveLibrary();
-      const absolutePath = resolveArchiveFilePath(payload.filePath);
+      if (typeof payload?.filePath !== 'string') throw new Error('Choose a library file to export.');
+      const absolutePath = authorizedMediaPath(payload.filePath);
       if (!absolutePath) {
         throw new Error('File path was not provided.');
       }
@@ -788,6 +848,7 @@ function setupIpcHandlers() {
         return { success: false, error: 'Save exported files outside your library to a regular file.' };
       }
       assertOutsideLibrary(destinationParent);
+      if (authorizedMediaPath(payload.filePath) !== absolutePath) throw new Error('The archive file changed before export.');
       await fs.copyFile(absolutePath, destination);
       return { success: true };
     } catch (error) {
@@ -817,10 +878,16 @@ function setupIpcHandlers() {
       return { success: false, error: error instanceof Error ? error.message : 'Unable to complete this import.' };
     }
   };
-  handleMutation('save-media', (_, data) => importResult(() => saveMedia(data)));
+  handleMutation('save-media', (_, data) => importResult(async () => {
+    if (typeof data?.filePath !== 'string' || !path.isAbsolute(data.filePath) ||
+        !selectedMedia.has(normalizeWindowsPath(realpathSync.native(data.filePath)))) {
+      throw new Error('Select the original media file using the file picker.');
+    }
+    return saveMedia(data);
+  }));
   handleMutation('retry-media-import', (_, operationId: string) => importResult(() => saveMedia({ operationId })));
   handleMutation('discard-media-import', (_, operationId: string) => importResult(() => discardImport(operationId)));
-  ipcMain.handle('list-media-imports', () => listMediaImports());
+  handle('list-media-imports', () => listMediaImports());
 }
 
 // Window management
@@ -831,12 +898,16 @@ function createWindow() {
     icon: APP_ICON_PATH,
     webPreferences: {
       preload: path.join(currentDir, 'preload.js'),
+      sandbox: true,
       contextIsolation: true,
       nodeIntegration: false
     },
     width: 1200,
     height: 800,
   });
+
+  configureRenderer(win);
+  win.on("closed", () => selectedMedia.clear());
 
   if (VITE_DEV_SERVER_URL && OPEN_DEVTOOLS) {
     win.webContents.openDevTools({ mode: 'detach' });
@@ -854,6 +925,21 @@ function createWindow() {
   }
 }
 
+const isPrivateBeta = app.isPackaged && app.getVersion().includes('-beta.');
+if (isPrivateBeta && !app.commandLine.hasSwitch('user-data-dir')) {
+  const betaProfile = path.join(app.getPath('appData'), 'Memory Vault Private Beta');
+  mkdirSync(betaProfile, { recursive: true });
+  app.setPath('userData', betaProfile);
+  app.setPath('sessionData', betaProfile);
+}
+
+const ownsProfile = app.requestSingleInstanceLock();
+if (!ownsProfile) app.quit();
+app.on('second-instance', () => {
+  if (win?.isMinimized()) win.restore();
+  win?.focus();
+});
+
 app.on('will-quit', closeLibrary);
 
 app.on('window-all-closed', () => {
@@ -870,10 +956,10 @@ app.on('activate', () => {
 });
 
 // App initialization
-app.whenReady().then(async () => {
+if (ownsProfile) void app.whenReady().then(async () => {
   try {
     app.setName('Memory Vault');
-    app.setAppUserModelId('com.memoryvault.app');
+    app.setAppUserModelId(isPrivateBeta ? 'com.kcrandall.memoryvault.privatebeta' : 'com.memoryvault.app');
 
     if (process.platform === 'darwin' && app.dock) {
       app.dock.setIcon(APP_ICON_PATH);
@@ -887,7 +973,7 @@ app.whenReady().then(async () => {
     }
 
     setupIpcHandlers();
-    setupUpdater({ getMainWindow: () => win });
+    setupUpdater({ getMainWindow: () => win, requireTrustedRenderer });
     createWindow();
     
     debugLog('App initialized successfully');

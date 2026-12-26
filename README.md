@@ -5,7 +5,7 @@ Memory Vault is an Electron + React app for organizing photos, documents, videos
 ## Developing
 
 ### Prerequisites
-- Node.js 18+
+- Node.js 24
 - npm
 
 ### Run the Electron dev app

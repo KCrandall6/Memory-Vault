@@ -58,7 +58,7 @@ function isPortableBuild() {
 }
 
 function isSupported() {
-  return app.isPackaged && process.platform === 'win32' && !isPortableBuild();
+  return !app.getVersion().includes('-') && !process.windowsStore && app.isPackaged && process.platform === 'win32' && !isPortableBuild();
 }
 
 function readUpdateSettings(): UpdateSettings {
@@ -86,6 +86,7 @@ function makeInitialState(): UpdateState {
 }
 
 function unsupportedMessage() {
+  if (app.getVersion().includes('-')) return 'Private beta updates are provided directly by the organizer.';
   if (!app.isPackaged) return 'Real update checks are available only in an installed Windows build.';
   if (process.platform !== 'win32') return 'Automatic updates are available only for installed Windows builds.';
   if (isPortableBuild()) return 'Portable builds should be updated manually by downloading the latest portable package.';
@@ -208,18 +209,22 @@ export function getUpdateState() {
   return state;
 }
 
-export function setupUpdater(options: { getMainWindow: () => BrowserWindow | null }) {
+export function setupUpdater(options: {
+  getMainWindow: () => BrowserWindow | null;
+  requireTrustedRenderer?: (event: IpcMainInvokeEvent) => void;
+}) {
   mainWindow = options.getMainWindow();
   state = makeInitialState();
-  configureAutoUpdater();
+  if (isSupported()) configureAutoUpdater();
   registerListeners();
 
   if (!handlersRegistered) {
     handlersRegistered = true;
-    ipcMain.handle(UPDATE_CHANNELS.getState, (event) => { validateSender(event); return getUpdateState(); });
-    ipcMain.handle(UPDATE_CHANNELS.check, (event) => { validateSender(event); return checkForUpdates(true); });
-    ipcMain.handle(UPDATE_CHANNELS.download, (event) => { validateSender(event); return downloadUpdate(); });
-    ipcMain.handle(UPDATE_CHANNELS.quitAndInstall, (event) => { validateSender(event); return quitAndInstall(); });
+    const authorize = options.requireTrustedRenderer ?? validateSender;
+    ipcMain.handle(UPDATE_CHANNELS.getState, (event) => { authorize(event); return getUpdateState(); });
+    ipcMain.handle(UPDATE_CHANNELS.check, (event) => { authorize(event); return checkForUpdates(true); });
+    ipcMain.handle(UPDATE_CHANNELS.download, (event) => { authorize(event); return downloadUpdate(); });
+    ipcMain.handle(UPDATE_CHANNELS.quitAndInstall, (event) => { authorize(event); return quitAndInstall(); });
   }
 }
 

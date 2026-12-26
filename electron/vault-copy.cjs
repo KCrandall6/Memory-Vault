@@ -24,14 +24,14 @@ function fileStamp(location) {
 }
 
 function directDirectory(location) {
-  const selected = path.resolve(location);
+  const selected = path.resolve(storage.normalizeWindowsPath(location));
   // Inspect the selected path before resolving it so a junction cannot hide
   // its type. Realpath may also expand ordinary Windows 8.3 names.
   for (let folder = selected; ; folder = path.dirname(folder)) {
     directoryStamp(folder);
     if (folder === path.dirname(folder)) break;
   }
-  return fs.realpathSync.native(selected);
+  return storage.normalizeWindowsPath(fs.realpathSync.native(selected));
 }
 
 function checkedDirectory(location, check) {
@@ -148,7 +148,7 @@ function archiveReference(value, root) {
   }
   let canonical;
   try {
-    canonical = fs.realpathSync.native(candidate);
+    canonical = storage.normalizeWindowsPath(fs.realpathSync.native(candidate));
     fileStamp(canonical);
   } catch (error) {
     if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
