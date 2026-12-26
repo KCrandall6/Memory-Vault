@@ -78,7 +78,9 @@ type ReferenceRecord = { id: number; name: string; [key: string]: unknown };
 type MediaFileSelection = File | { name: string; path: string; type?: string; size?: number; [key: string]: unknown };
 type MediaRecord = Record<string, unknown>;
 type SearchCriteria = Record<string, unknown>;
-type SaveMediaPayload = Record<string, unknown>;
+type SaveMediaPayload = { operationId: string; filePath: string; metadata: Record<string, unknown> };
+type MediaImportStatus = { operationId: string; fileName: string; saved: boolean };
+type MediaImportResult = { success: boolean; mediaId?: number; error?: string };
 type UpdateMediaPayload = { id: number | string; [key: string]: unknown };
 
 type MemoryNote = {
@@ -113,7 +115,10 @@ interface ElectronAPI {
   chooseOpenExistingLibrary: () => Promise<{ success: boolean; canceled?: boolean; paths?: VaultPaths; error?: string }>;
   getLibraryPaths: () => Promise<VaultPaths>;
   selectFiles: () => Promise<MediaFileSelection[]>;
-  saveMedia: (data: SaveMediaPayload) => Promise<{ success: boolean; mediaId?: number; error?: string }>;
+  saveMedia: (data: SaveMediaPayload) => Promise<MediaImportResult>;
+  retryMediaImport: (operationId: string) => Promise<MediaImportResult>;
+  discardMediaImport: (operationId: string) => Promise<MediaImportResult>;
+  listMediaImports: () => Promise<MediaImportStatus[]>;
   getMediaTypes: () => Promise<ReferenceRecord[]>;
   getSourceTypes?: () => Promise<ReferenceRecord[]>;
   getCollections: () => Promise<ReferenceRecord[]>;

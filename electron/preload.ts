@@ -85,7 +85,9 @@ type ReferenceRecord = { id: number; name: string; [key: string]: unknown };
 type MediaFileSelection = File | { name: string; path: string; type?: string; size?: number; [key: string]: unknown };
 type MediaRecord = Record<string, unknown>;
 type SearchCriteria = Record<string, unknown>;
-type SaveMediaPayload = Record<string, unknown>;
+type SaveMediaPayload = { operationId: string; filePath: string; metadata: Record<string, unknown> };
+type MediaImportStatus = { operationId: string; fileName: string; saved: boolean };
+type MediaImportResult = { success: boolean; mediaId?: number; error?: string };
 type UpdateMediaPayload = { id: number | string; [key: string]: unknown };
 
 type MemoryNote = {
@@ -120,7 +122,10 @@ interface ElectronAPI {
   chooseOpenExistingLibrary: () => Promise<{ success: boolean; canceled?: boolean; paths?: VaultPaths; error?: string }>;
   getLibraryPaths: () => Promise<VaultPaths>;
   selectFiles: () => Promise<MediaFileSelection[]>;
-  saveMedia: (data: SaveMediaPayload) => Promise<{ success: boolean; mediaId?: number; error?: string }>;
+  saveMedia: (data: SaveMediaPayload) => Promise<MediaImportResult>;
+  retryMediaImport: (operationId: string) => Promise<MediaImportResult>;
+  discardMediaImport: (operationId: string) => Promise<MediaImportResult>;
+  listMediaImports: () => Promise<MediaImportStatus[]>;
   getFilePreview: (filePath: string) => Promise<{ dataUrl: string; mimeType: string } | null>;
   getMediaTypes: () => Promise<ReferenceRecord[]>;
   getCollections: () => Promise<ReferenceRecord[]>;
@@ -173,6 +178,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getLibraryPaths: () => ipcRenderer.invoke('get-library-paths'),
   selectFiles: () => ipcRenderer.invoke('select-files'),
   saveMedia: (data) => ipcRenderer.invoke('save-media', data),
+  retryMediaImport: operationId => ipcRenderer.invoke('retry-media-import', operationId),
+  discardMediaImport: operationId => ipcRenderer.invoke('discard-media-import', operationId),
+  listMediaImports: () => ipcRenderer.invoke('list-media-imports'),
   getFilePreview: (filePath) => ipcRenderer.invoke('get-file-preview', filePath),
   getMediaTypes: () => ipcRenderer.invoke('get-media-types'),
   getCollections: () => ipcRenderer.invoke('get-collections'),

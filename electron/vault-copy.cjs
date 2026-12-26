@@ -5,6 +5,7 @@ const path = require('node:path');
 const { fileURLToPath } = require('node:url');
 const Database = require('better-sqlite3');
 const storage = require('./storage-root.cjs');
+const { assertNoUncommittedArchiveFiles } = require('./media-import.cjs');
 
 const { ARCHIVE_FOLDER_NAME, DATABASE_FILENAME, BACKUP_MANIFEST, INCOMPLETE_PREFIX, INCOMPLETE_MARKER } = storage;
 const FORMAT = 1;
@@ -166,11 +167,15 @@ function portableReferences(snapshot, sourceRoot, expectedId, newId = expectedId
   }));
   const db = new Database(snapshot, { fileMustExist: true });
   try {
+    const hadImportJournal = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'MediaImportOperations'").get();
     db.transaction(() => {
       const update = db.prepare('UPDATE Media SET file_path = ?, thumbnail_path = ? WHERE id = ?');
       for (const change of changes) update.run(change.file, change.thumbnail, change.id);
       if (newId !== expectedId) db.prepare('UPDATE MemoryVaultIdentity SET library_id = ?').run(newId);
+      // Pending imports contain local source paths and are outside the verified archive snapshot.
+      db.exec('DROP TABLE IF EXISTS MediaImportOperations');
     })();
+    if (hadImportJournal) db.exec('VACUUM');
   } finally {
     db.close();
   }
@@ -226,6 +231,7 @@ async function stageTransfer(parentChoice, prefix, protectedPaths, verifySource,
 async function createVaultCopy(session, parent, kind, report) {
   const checkSource = () => { storage.assertActiveLibrary(session); };
   checkSource();
+  assertNoUncommittedArchiveFiles(session);
   const id = kind === 'backup' ? session.id : randomUUID();
   const prefix = kind === 'backup' ? 'MemoryVault-Backup' : 'MemoryVault-Shareable-Copy';
   return stageTransfer(parent, prefix, [session.root], checkSource, async (stage, checkStage) => {

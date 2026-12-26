@@ -197,6 +197,44 @@ function addMedia(mediaData) {
   }
 }
 
+function commitMediaImport(operationId, metadata, fileName, relativePath) {
+  return db.transaction(() => {
+    const receipt = db.prepare('SELECT media_id FROM MediaImportOperations WHERE operation_id = ?').get(operationId);
+    if (!receipt) throw new Error('The pending import could not be found.');
+    if (receipt.media_id !== null) return receipt.media_id;
+
+    const collection = metadata.collection;
+    const collectionId = collection
+      ? collection.id < 0 ? addCollection(collection.name, collection.description || '') : Number(collection.id)
+      : metadata.collectionId ? Number(metadata.collectionId) : null;
+    const mediaId = addMedia({
+      file_name: fileName,
+      file_path: relativePath,
+      thumbnail_path: null,
+      title: metadata.title || fileName,
+      description: metadata.description || '',
+      media_type_id: Number(metadata.mediaTypeId),
+      source_type_id: metadata.sourceTypeId ? Number(metadata.sourceTypeId) : null,
+      capture_date: metadata.captureDate || null,
+      location: metadata.location || null,
+      collection_id: collectionId,
+    });
+    for (const tag of metadata.tags || []) {
+      const tagId = tag.id < 0 ? addTag(tag.name) : Number(tag.id);
+      linkTagToMedia(mediaId, tagId);
+    }
+    for (const person of metadata.people || []) {
+      if (!person?.name) continue;
+      const personId = typeof person.id !== 'number' || person.id < 0 ? addPerson(person.name) : person.id;
+      linkPersonToMedia(mediaId, personId);
+    }
+
+    db.prepare('UPDATE MediaImportOperations SET media_id = ?, request_json = NULL, source_stamp = NULL, verified_sha = NULL, verified_size = NULL WHERE operation_id = ?')
+      .run(mediaId, operationId);
+    return mediaId;
+  }).immediate();
+}
+
 // Search media by various criteria
 function buildRelevanceClause({ searchTerm, titleTerm, locationTerm, peopleText, tagsText }) {
   const clauses = [];
@@ -1239,6 +1277,7 @@ function deleteMedia(id) {
 const operations = {
   getAllMedia,
   addMedia,
+  commitMediaImport,
   searchMedia,
   getMediaDetails,
   getMemoryNotes,
