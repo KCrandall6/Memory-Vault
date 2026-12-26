@@ -142,15 +142,22 @@ function probeDatabase(paths, validate) {
   }
 }
 
+function normalizeWindowsPath(location) {
+  if (process.platform !== 'win32') return location;
+  if (/^\\\\\?\\UNC\\/i.test(location)) return '\\\\' + location.slice(8);
+  if (/^\\\\\?\\[a-z]:[\\/]/i.test(location)) return location.slice(4);
+  return location;
+}
+
 function nativeRoot(selectedPath) {
   if (!path.isAbsolute(selectedPath) || (process.platform === 'win32' && !/^(?:[a-z]:[\\/]|\\\\)/i.test(selectedPath))) {
     throw new Error('Select a library folder using its full path.');
   }
-  return fs.realpathSync.native(selectedPath);
+  return normalizeWindowsPath(fs.realpathSync.native(selectedPath));
 }
 
 function isSameOrInside(parent, candidate) {
-  const relative = path.relative(parent, candidate);
+  const relative = path.relative(normalizeWindowsPath(parent), normalizeWindowsPath(candidate));
   return relative === '' || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep));
 }
 
@@ -325,11 +332,11 @@ function resolveStorageRoot() {
 function resolveArchiveFilePath(relativePath) {
   if (!relativePath) return null;
   if (!active) throw new Error(UNAVAILABLE);
-  const { root } = active;
+  const { root, archivePath } = active;
   const cleaned = relativePath.startsWith('file://') ? fileURLToPath(relativePath) : relativePath;
   const normalized = cleaned.replace(/\\/g, '/');
-  if (path.isAbsolute(normalized)) return normalized;
-  return path.join(root, normalized);
+  const candidate = path.resolve(root, normalized);
+  return candidate !== archivePath && isSameOrInside(archivePath, candidate) ? candidate : null;
 }
 
 module.exports = {
@@ -355,6 +362,7 @@ module.exports = {
   assertActiveLibrary,
   closeLibrary,
   isSameOrInside,
+  normalizeWindowsPath,
   resolveStorageRoot,
   resolveArchiveFilePath,
 };

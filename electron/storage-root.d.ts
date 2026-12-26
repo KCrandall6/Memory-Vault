@@ -29,6 +29,7 @@ declare module './storage-root.cjs' {
     getLibraryStatus: () => LibraryStatus;
     assertActiveLibrary: (expected?: LibrarySession) => LibrarySession;
     closeLibrary: () => void;
+    normalizeWindowsPath: (location: string) => string;
     isSameOrInside: (parent: string, candidate: string) => boolean;
     resolveStorageRoot: () => string;
     resolveArchiveFilePath: (relativePath?: string | null) => string | null;
