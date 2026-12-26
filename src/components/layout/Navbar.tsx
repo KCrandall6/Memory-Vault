@@ -33,6 +33,7 @@ const Navbar = () => {
               </NavDropdown>
               <NavDropdown title="More" id="more-nav-dropdown" align="end">
                 <NavDropdown.Item as={Link} to="/vault-settings">Vault Settings</NavDropdown.Item>
+                <NavDropdown.Item as={Link} to="/getting-started">Getting Started</NavDropdown.Item>
               </NavDropdown>
             </Nav>
           </BootstrapNavbar.Collapse>

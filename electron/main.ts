@@ -32,6 +32,7 @@ const {
   openRestoredLibrary,
   assertOutsideLibrary,
   readSettings,
+  writeSettings,
   resumeLibrary,
   assertActiveLibrary,
   closeLibrary,
@@ -274,6 +275,7 @@ function getLibraryStatus() {
     configured: status.configured,
     activeLibraryPath: status.libraryPath,
     reconnectRequired: status.reconnectRequired,
+    onboardingCompleted: readSettings().onboardingCompleted === true,
     paths: status.configured ? getVaultPaths(status.libraryPath) : null
   };
 }
@@ -417,6 +419,10 @@ function setupIpcHandlers() {
   };
 
   handle('get-library-status', async () => getLibraryStatus());
+  handle('complete-onboarding', () => {
+    assertActiveLibrary();
+    writeSettings({ ...readSettings(), onboardingCompleted: true });
+  });
 
   handleMutation('choose-create-new-library', async () => {
     try {

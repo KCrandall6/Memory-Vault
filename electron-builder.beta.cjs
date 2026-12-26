@@ -6,7 +6,10 @@ module.exports = {
   productName: 'Memory Vault Private Beta',
   nsis: {
     ...build.nsis,
-    artifactName: 'Memory-Vault-Private-Beta-Setup.${ext}',
+    artifactName: 'Memory Vault Setup.${ext}',
+    oneClick: true,
+    runAfterFinish: true,
+    allowToChangeInstallationDirectory: false,
     shortcutName: 'Memory Vault Private Beta',
     allowElevation: false,
     perMachine: false

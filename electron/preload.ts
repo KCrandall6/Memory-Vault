@@ -109,7 +109,7 @@ type VaultCopyResult = {
   error?: string;
 };
 
-type LibraryStatus = { configured: boolean; reconnectRequired: boolean; activeLibraryPath: string | null; paths: VaultPaths | null };
+type LibraryStatus = { configured: boolean; reconnectRequired: boolean; onboardingCompleted: boolean; activeLibraryPath: string | null; paths: VaultPaths | null };
 
 interface ElectronAPI {
   getUpdateState: () => Promise<UpdateState>;
@@ -118,6 +118,7 @@ interface ElectronAPI {
   quitAndInstallUpdate: () => Promise<{ success: boolean; error?: string }>;
   onUpdateStateChanged: (callback: (state: UpdateState) => void) => () => void;
   getLibraryStatus: () => Promise<LibraryStatus>;
+  completeOnboarding: () => Promise<void>;
   chooseCreateNewLibrary: () => Promise<{ success: boolean; canceled?: boolean; paths?: VaultPaths; error?: string }>;
   chooseOpenExistingLibrary: () => Promise<{ success: boolean; canceled?: boolean; paths?: VaultPaths; error?: string }>;
   getLibraryPaths: () => Promise<VaultPaths>;
@@ -173,6 +174,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('updates:state-changed', wrappedListener);
   },
   getLibraryStatus: () => ipcRenderer.invoke('get-library-status'),
+  completeOnboarding: () => ipcRenderer.invoke('complete-onboarding'),
   chooseCreateNewLibrary: () => ipcRenderer.invoke('choose-create-new-library'),
   chooseOpenExistingLibrary: () => ipcRenderer.invoke('choose-open-existing-library'),
   getLibraryPaths: () => ipcRenderer.invoke('get-library-paths'),
