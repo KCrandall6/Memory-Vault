@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Alert, Button, Card, Spinner } from 'react-bootstrap';
-import './FirstRunSetupPage.css';
+import { Alert, Button, Spinner } from 'react-bootstrap';
+import { LibraryLocationHelp, SetupCard } from './GettingStartedPage';
 
 type FirstRunSetupPageProps = {
   onLibraryReady: () => Promise<void>;
@@ -40,42 +40,37 @@ function FirstRunSetupPage({ onLibraryReady, reconnectRequired, lastKnownPath }:
   };
 
   return (
-    <main className="first-run-setup">
-      <Card className="first-run-setup__card">
-        <Card.Body>
-          <div className="first-run-setup__icon"><i className="bi bi-archive" /></div>
-          <h1>{reconnectRequired ? 'Reconnect your Memory Vault Library' : 'Welcome to Memory Vault'}</h1>
-          <p className="first-run-setup__lead">
-            {reconnectRequired
-              ? 'Your expected library is unavailable or needs to be selected again. Connect its drive and choose the folder that contains your database and archive.'
-              : 'Choose where you want to keep your Memory Vault Library. This is where your memories and details will be stored.'}
-          </p>
+    <SetupCard
+      title={reconnectRequired ? 'Reconnect your Memory Vault Library' : 'Where Your Memories Live'}
+      icon="folder2-open"
+    >
+      {reconnectRequired
+        ? <p className="first-run-setup__lead">Connect your library’s drive. Under <strong>This PC</strong>, choose it by name and select its library folder.</p>
+        : <LibraryLocationHelp />}
 
-          {reconnectRequired && lastKnownPath && <p>Last known location <code>{lastKnownPath}</code></p>}
+      {reconnectRequired && lastKnownPath && <p>Last known location <code className="text-break">{lastKnownPath}</code></p>}
 
-          {error && <Alert variant="danger">{error}</Alert>}
-          {busyAction === 'restore' && <p role="status">{progress || 'Choose a backup and restore destination…'}</p>}
+      {error && <Alert variant="danger">{error}</Alert>}
+      {busyAction === 'restore' && <p role="status">{progress || 'Choose a backup and restore destination…'}</p>}
 
-          <div className="first-run-setup__actions">
-            {!reconnectRequired && <Button size="lg" onClick={() => chooseLibrary('create')} disabled={busyAction !== null}>
-              {busyAction === 'create' ? <Spinner size="sm" /> : <i className="bi bi-folder-plus" />}
-              Create a New Library
-            </Button>}
-            <Button size="lg" variant="outline-primary" onClick={() => chooseLibrary('open')} disabled={busyAction !== null}>
-              {busyAction === 'open' ? <Spinner size="sm" /> : <i className="bi bi-folder2-open" />}
-              {reconnectRequired ? 'Reconnect existing library' : 'Open an Existing Library'}
-            </Button>
-            <Button size="lg" variant="outline-primary" onClick={() => chooseLibrary('restore')} disabled={busyAction !== null}>
-              Restore from Backup
-            </Button>
-          </div>
+      <div className="first-run-setup__actions">
+        {!reconnectRequired && <Button size="lg" onClick={() => chooseLibrary('create')} disabled={busyAction !== null}>
+          {busyAction === 'create' ? <Spinner size="sm" /> : <i className="bi bi-folder-plus" />}
+          Create a New Library
+        </Button>}
+        <Button size="lg" variant="outline-primary" onClick={() => chooseLibrary('open')} disabled={busyAction !== null}>
+          {busyAction === 'open' ? <Spinner size="sm" /> : <i className="bi bi-folder2-open" />}
+          {reconnectRequired ? 'Reconnect existing library' : 'Open an Existing Library'}
+        </Button>
+        <Button size="lg" variant="outline-primary" onClick={() => chooseLibrary('restore')} disabled={busyAction !== null}>
+          Restore from Backup
+        </Button>
+      </div>
 
-          <p className="first-run-setup__note">
-            Your Memory Vault Library is separate from the Memory Vault app, so your family archive can stay safe when the app is installed or updated.
-          </p>
-        </Card.Body>
-      </Card>
-    </main>
+      <p className="first-run-setup__note">
+        Your Memory Vault Library is separate from the Memory Vault app, so your family archive can stay safe when the app is installed or updated.
+      </p>
+    </SetupCard>
   );
 }
 

@@ -42,7 +42,7 @@ const defaultCarryOverOptions: CarryOverOptions = {
   tags: false
 };
 
-const UploadPage = () => {
+const UploadPage = ({ onFinishSetup }: { onFinishSetup?: () => void }) => {
   const [selectedFiles, setSelectedFiles] = useState<SelectedUploadFile[]>([]);
   const [currentFile, setCurrentFile] = useState<SelectedUploadFile | null>(null);
   const [mediaTypes, setMediaTypes] = useState<MediaType[]>([]);
@@ -349,6 +349,15 @@ const UploadPage = () => {
   return (
     <Container fluid className="py-4">
       <h1 className="mb-4">Upload Memories</h1>
+
+      {onFinishSetup && (
+        <Alert variant="info">
+          Start with one photo. Select it, add a title and short description, choose Image, then select <strong>Save Memory</strong>.
+          {statusMessage?.variant === 'success' && selectedFiles.length === 0 && (
+            <div className="mt-3"><Button onClick={onFinishSetup}>Finish setup</Button></div>
+          )}
+        </Alert>
+      )}
 
       {statusMessage && (
         <Alert

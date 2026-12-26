@@ -66,3 +66,24 @@
   margin: 0 auto;
   max-width: 520px;
 }
+
+.first-run-setup__help {
+  font-size: 1.125rem;
+  line-height: 1.6;
+  max-width: 720px;
+}
+
+.first-run-setup__help h2 {
+  font-size: 1.35rem;
+  margin-top: 1.75rem;
+}
+
+@media (max-width: 540px) {
+  .first-run-setup {
+    padding: 1rem;
+  }
+
+  .first-run-setup__card .card-body {
+    padding: 1.5rem;
+  }
+}
